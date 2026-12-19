@@ -2262,6 +2262,8 @@ Leave out those that \\[delete-other-windows] would keep too."
       (push (get-buffer-window help) ours))
     (cl-remove-if (lambda (window)
                     (or (memq window ours)
+                        (equal (buffer-name (window-buffer window))
+                               " *transient*")
                         (window-parameter window 'no-delete-other-windows)))
                   (window-list nil 'no-minibuffer))))
 
@@ -2416,11 +2418,15 @@ Lisp, can do this."
 
 ;;;;; Menus
 ;;;
-;;; With transient (built into Emacs 28 and later), `?' and `x' open
-;;; menus of the profile views' commands.  The menus are defined the
+;;; With transient (built into Emacs 28 and later), `?' opens a menu of
+;;; the profile views' commands, and `x', `E' and `,' others that it leads
+;;; to.  The menus are defined the
 ;;; first time they are used, so that this file compiles and loads
 ;;; without transient.
 
+(defvar eprof-chart-markers)
+(defvar eprof-display-map)
+(defvar eprof-export-map)
 (defvar eprof-transform-map)
 
 (defun eprof--menu-buffer ()
@@ -2439,39 +2445,94 @@ Lisp, can do this."
   (with-current-buffer (eprof--menu-buffer)
     (bound-and-true-p eprof-graph-mode)))
 
-(defun eprof--menu-inverted-p ()
+(defun eprof--menu-view-p (view)
+  "Whether the menu was opened from VIEW."
   (with-current-buffer (eprof--menu-buffer)
-    (and (eq eprof--view 'tree)
-         (eprof-state-inverted (eprof--state)))))
+    (eq eprof--view view)))
 
-(defconst eprof--transform-menu-group
-  '["Transform the function or call node at point"
-    ["Focus"
-     ("f" "on function" eprof-focus-function)
-     ("F" "on call node" eprof-focus-subtree)]
-    ["Merge"
-     ("m" "function" eprof-merge-function)
-     ("M" "call node" eprof-merge-call-node)]
-    ["Drop and collapse"
-     ("d" "drop samples with function" eprof-drop-function)
-     ("c" "collapse function's subtree" eprof-collapse-function-subtree)
-     ("r" "collapse recursion" eprof-collapse-recursion)
-     ("R" "collapse direct recursion" eprof-collapse-direct-recursion)
-     ("C" "collapse group" eprof-collapse-group)]
-    ["Undo"
-     ("DEL" "last transform" eprof-pop-transform)
-     ("b" "back to a step..." eprof-pop-to-transform)]]
-  "The transforms, as a transient group.")
+(defun eprof--menu-inverted-text ()
+  (if (with-current-buffer (eprof--menu-buffer)
+        (eprof-state-inverted (eprof--state)))
+      "top-down tree"
+    "inverted tree"))
+
+(defun eprof--menu-hideable ()
+  "Return what the profile can hide, or nil."
+  (with-current-buffer (eprof--menu-buffer)
+    (and eprof--state
+         (eprof--hideable-label (eprof--profile)))))
+
+(defun eprof--menu-hide-text ()
+  (format "%s %s frames"
+          (if (with-current-buffer (eprof--menu-buffer)
+                (eprof-state-hide (eprof--state)))
+              "show"
+            "hide")
+          (eprof--menu-hideable)))
+
+(defun eprof--menu-option (text predicate)
+  "Return a function that describes an option as TEXT and its value.
+PREDICATE is called in the buffer of the view to find the value."
+  (lambda ()
+    (let ((on (with-current-buffer (eprof--menu-buffer)
+                (funcall predicate))))
+      (concat (format "%-38s" text)
+              (propertize (if on "[on]" "[off]")
+                          'face (if on 'transient-value
+                                  'transient-inactive-value))))))
 
 (defun eprof--define-menus ()
   "Define the transient menus, unless they are."
-  (unless (fboundp 'eprof--transform-menu)
+  (unless (fboundp 'eprof--menu)
     (require 'transient)
     (eval
      `(progn
         (transient-define-prefix eprof--transform-menu ()
           "Transform the stacks shown by the profile views."
-          ,eprof--transform-menu-group)
+          [["Focus and merge"
+            ("f" "focus function" eprof-focus-function)
+            ("F" "focus call node" eprof-focus-subtree)
+            ("m" "merge function" eprof-merge-function)
+            ("M" "merge call node" eprof-merge-call-node)]
+           ["Drop and collapse"
+            ("d" "drop samples with function" eprof-drop-function)
+            ("c" "collapse subtree" eprof-collapse-function-subtree)
+            ("r" "collapse recursion" eprof-collapse-recursion)
+            ("R" "collapse direct recursion" eprof-collapse-direct-recursion)
+            ("C" "collapse group" eprof-collapse-group)]])
+        (transient-define-prefix eprof--export-menu ()
+          "Save the profile, or open it in other programs."
+          ["Export"
+           ("e" "to a file..." eprof-export)
+           ("f" "open in Firefox Profiler" eprof-firefox-profiler)
+           ("s" "open in speedscope" eprof-speedscope)])
+        (transient-define-prefix eprof--display-menu ()
+          "Change how profiles are displayed."
+          ["Display"
+           ,@(cl-loop
+              for (key command text predicate)
+              in `(("z" eprof-toggle-full-frame "full frame"
+                    ,(lambda () (eprof--full-frame-p (eprof--state))))
+                   ("|" eprof-toggle-callers-callees-graphs
+                    "callers and callees as flame graphs"
+                    eprof--side-graphs-p)
+                   ("e" eprof-toggle-chart-markers
+                    "markers above the stack chart"
+                    ,(lambda () eprof-chart-markers))
+                   ("i" eprof-flame-graph-toggle-orientation
+                    "flame graph bottom-up"
+                    ,(lambda () (eq eprof-flame-graph-orientation
+                                    'bottom-up)))
+                   ("l" eprof-toggle-downcase-names "lower-case names"
+                    ,(lambda () eprof-downcase-names))
+                   ("h" eprof-toggle-highlight-line "highlight line"
+                    ,(lambda () eprof-highlight-line))
+                   ("s" eprof-toggle-stripes "stripes"
+                    ,(lambda () eprof-stripes)))
+              collect (list key command
+                            :description (eprof--menu-option text predicate)
+                            :transient t))
+           ("C" "customize..." eprof-customize)])
         (transient-define-prefix eprof--menu ()
           "Commands of the profile views."
           [["Views"
@@ -2481,61 +2542,58 @@ Lisp, can do this."
             ("4" "stack chart" eprof-stack-chart)
             ("5" "marker chart" eprof-marker-chart)
             ("6" "marker table" eprof-marker-table)
-            ("0" "timeline on or off" eprof-timeline)
-            ("e" "markers in stack chart on or off"
-             eprof-toggle-chart-markers)
-            ("o" "go to timeline or back" eprof-other-view)
-            ("z" "full frame on or off" eprof-toggle-full-frame)]
-           ["Stacks shown"
+            ("0" "timeline" eprof-timeline)]
+           ["Samples"
             ("/" "filter..." eprof-filter)
             ("s" "search..." eprof-search)
             ("T" "thread..." eprof-select-thread)
-            ("H" "hide or show frames" eprof-toggle-hidden-frames)]
+            ("H" eprof-toggle-hidden-frames
+             :if eprof--menu-hideable
+             :description eprof--menu-hide-text)
+            ("DEL" "undo transform" eprof-pop-transform)
+            ("B" "undo several..." eprof-pop-to-transform)]
            ["Function at point"
+            ("x" "transform..." eprof--transform-menu)
             ("=" "describe" eprof-describe-function)
-            ("S" "callers/callees on or off" eprof-callers-and-callees)
+            ("S" "callers and callees" eprof-callers-and-callees)
             ("v" "source" eprof-view-source)
             ("D" "disassemble" eprof-disassemble)
-            ("w" "copy name" eprof-copy-function-name)]
-           ["Transforms"
-            ("x" "transform..." eprof--transform-menu)
-            ("DEL" "undo last" eprof-pop-transform)
-            ("B" "back to a step..." eprof-pop-to-transform)]]
-          [["Profile"
-            ("G" "fetch again" eprof-reload)
-            ("E" "export..." eprof-export)
-            ("P" "Firefox Profiler" eprof-firefox-profiler)
-            ("W" "speedscope" eprof-speedscope)
-            ("L" "load..." eprof-find-file)]
-           ["Call tree"
+            ("w" "copy name" eprof-copy-function-name)]]
+          [["Call tree"
             :if eprof--menu-tree-p
             ("TAB" "expand or collapse" eprof-tree-toggle)
+            ("<backtab>" "cycle whole tree" eprof-tree-cycle-global)
             ("*" "expand all below" eprof-tree-expand-all)
-            ("<backtab>" "collapse/hot paths/all" eprof-tree-cycle-global)
             ("i" eprof-tree-toggle-inverted
-             :description
-             (lambda () (if (eprof--menu-inverted-p)
-                            "top-down tree"
-                          "inverted tree")))
-            ("M-n" "next match" eprof-next-match :transient t)
-            ("M-p" "previous match" eprof-previous-match :transient t)]
+             :if ,(lambda () (eprof--menu-view-p 'tree))
+             :description eprof--menu-inverted-text)]
            ["Function list"
             :if eprof--menu-table-p
-            ("RET" "callers/callees on or off" eprof-table-select)
+            ("RET" "callers and callees" eprof-table-select)
             ("O" "sort by next column" eprof-table-cycle-sort)]
-           ["Flame graph: zoom"
+           ["Graph"
             :if eprof--menu-flamegraph-p
-            ("RET" "into frame" eprof-flamegraph-zoom)
-            ("u" "out" eprof-flamegraph-zoom-out)
-            ("t" "reset" eprof-flamegraph-zoom-reset)
-            ("[" "back" eprof-flamegraph-back)
-            ("]" "forward" eprof-flamegraph-forward)
-            ("i" "top-down/bottom-up" eprof-flame-graph-toggle-orientation)]
-           ["Flame graph: frames"
-            :if eprof--menu-flamegraph-p
-            ("n" "next" eprof-flamegraph-next :transient t)
-            ("p" "previous" eprof-flamegraph-previous :transient t)]]))
+            ("RET" "zoom in" eprof-flamegraph-zoom)
+            ("u" "zoom out" eprof-flamegraph-zoom-out)
+            ("t" "reset zoom" eprof-flamegraph-zoom-reset)
+            ("i" "flip" eprof-flame-graph-toggle-orientation
+             :if ,(lambda () (eprof--menu-view-p 'flamegraph)))]
+           ["Profile"
+            ("G" "fetch again" eprof-reload)
+            ("L" "load..." eprof-find-file)
+            ("E" "export..." eprof--export-menu)
+            ("," "display..." eprof--display-menu)
+            ("h" "all keys" describe-mode)]]))
      t)))
+
+(defun eprof--open-menu (menu map text)
+  "Open MENU, a transient one.
+Without transient, show TEXT and read one key of MAP instead."
+  (if (require 'transient nil t)
+      (progn (eprof--define-menus)
+             (call-interactively menu))
+    (message "%s" text)
+    (set-transient-map map)))
 
 (defun eprof-menu ()
   "Show a menu of the commands of the profile views.
@@ -2551,11 +2609,54 @@ Without transient, which Emacs 27 lacks, describe the mode instead."
 Use a transient menu if available, otherwise read one key of
 `eprof-transform-map'."
   (interactive)
-  (if (require 'transient nil t)
-      (progn (eprof--define-menus)
-             (call-interactively 'eprof--transform-menu))
-    (message "Transform: f/F focus, m/M merge, d drop, c/r/R/C collapse, DEL undo, b back")
-    (set-transient-map eprof-transform-map)))
+  (eprof--open-menu
+   'eprof--transform-menu eprof-transform-map
+   "Transform: f/F focus, m/M merge, d drop, c/r/R/C collapse, DEL undo, b back"))
+
+(defun eprof-export-menu ()
+  "Choose how to export the profile: to a file, or to another program.
+Use a transient menu if available, otherwise read one key of
+`eprof-export-map'."
+  (interactive)
+  (eprof--open-menu
+   'eprof--export-menu eprof-export-map
+   "Export: e to a file, f Firefox Profiler, s speedscope"))
+
+(defun eprof-display-menu ()
+  "Choose how profiles are displayed.
+Use a transient menu if available, otherwise read one key of
+`eprof-display-map'."
+  (interactive)
+  (eprof--open-menu
+   'eprof--display-menu eprof-display-map
+   "Toggle: z full frame, | side graphs, e markers, i orientation, \
+l lower case, h highlight, s stripes; C customize"))
+
+(defun eprof-customize ()
+  "Customize the options of the profile views."
+  (interactive)
+  (customize-group 'eprof))
+
+(defvar eprof-export-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "e" 'eprof-export)
+    (define-key map "f" 'eprof-firefox-profiler)
+    (define-key map "s" 'eprof-speedscope)
+    map)
+  "Keymap of the ways to export a profile.")
+
+(defvar eprof-display-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "z" 'eprof-toggle-full-frame)
+    (define-key map "|" 'eprof-toggle-callers-callees-graphs)
+    (define-key map "e" 'eprof-toggle-chart-markers)
+    (define-key map "i" 'eprof-flame-graph-toggle-orientation)
+    (define-key map "l" 'eprof-toggle-downcase-names)
+    (define-key map "h" 'eprof-toggle-highlight-line)
+    (define-key map "s" 'eprof-toggle-stripes)
+    (define-key map "C" 'eprof-customize)
+    map)
+  "Keymap of the display options.")
 
 (defvar eprof-transform-map
   (let ((map (make-sparse-keymap)))
@@ -2595,7 +2696,9 @@ Use a transient menu if available, otherwise read one key of
     (define-key map "o" 'eprof-other-view)
     (define-key map "z" 'eprof-toggle-full-frame)
     (define-key map "|" 'eprof-toggle-callers-callees-graphs)
-    (define-key map "E" 'eprof-export)
+    (define-key map "E" 'eprof-export-menu)
+    (define-key map "," 'eprof-display-menu)
+    (define-key map "L" 'eprof-find-file)
     (define-key map "P" 'eprof-firefox-profiler)
     (define-key map "W" 'eprof-speedscope)
     (define-key map "=" 'eprof-describe-function)
@@ -4248,7 +4351,7 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "0" 'eprof-timeline)
     (define-key map "o" 'eprof-other-view)
     (define-key map "q" 'eprof-timeline)
-    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "E" "L" "P" "G" "B" "?"))
+    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "P" "G" "B" "?"))
       (define-key map key 'eprof-timeline-run-in-view))
     map)
   "Keymap of `eprof-timeline-mode'.")
@@ -5999,13 +6102,14 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      ["Stripes" eprof-toggle-stripes
       :style toggle :selected eprof-stripes]
      "--"
-     ["Customize..." (customize-group 'eprof)])
+     ["Customize..." eprof-customize])
     "--"
     ["Fetch again" eprof-reload]
-    ["Export..." eprof-export]
-    ["Open in Firefox Profiler" eprof-firefox-profiler]
-    ["Open in speedscope" eprof-speedscope]
     ["Load..." eprof-find-file]
+    ("Export"
+     ["To a file..." eprof-export]
+     ["Open in Firefox Profiler" eprof-firefox-profiler]
+     ["Open in speedscope" eprof-speedscope])
     ["All commands..." eprof-menu]
     "--"
     ["Quit" eprof-quit]))

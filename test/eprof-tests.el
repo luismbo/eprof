@@ -521,8 +521,31 @@ function names, outermost first."
   "The transient menus can be defined."
   (skip-unless (require 'transient nil t))
   (eprof--define-menus)
-  (should (commandp 'eprof--menu))
-  (should (commandp 'eprof--transform-menu)))
+  (dolist (menu '(eprof--menu eprof--transform-menu eprof--export-menu
+                  eprof--display-menu))
+    (should (commandp menu))))
+
+(ert-deftest eprof-menu-keys ()
+  "The menus' keys do the same without transient, and in the views."
+  (should (eq (lookup-key eprof-view-common-map "E") 'eprof-export-menu))
+  (should (eq (lookup-key eprof-view-common-map ",") 'eprof-display-menu))
+  (should (eq (lookup-key eprof-view-common-map "L") 'eprof-find-file))
+  (dolist (map (list eprof-export-map eprof-display-map eprof-transform-map))
+    (map-keymap (lambda (_key command) (should (commandp command))) map))
+  (dolist (key '("z" "|" "e"))
+    (should (eq (lookup-key eprof-display-map key)
+                (lookup-key eprof-view-common-map key))))
+  (when (require 'transient nil t)
+    (eprof--define-menus)
+    (let ((eprof--state (eprof--make-state (eprof-tests--profile) nil)))
+      (should (equal (eprof--menu-hide-text) "hide Swank frames"))
+      (setf (eprof-state-hide eprof--state) t)
+      (should (equal (eprof--menu-hide-text) "show Swank frames"))
+      (let ((eprof-stripes t)
+            (text (eprof--menu-option "stripes" (lambda () eprof-stripes))))
+        (should (string-match-p "stripes +\\[on\\]" (funcall text)))
+        (setq eprof-stripes nil)
+        (should (string-match-p "stripes +\\[off\\]" (funcall text)))))))
 
 (ert-deftest eprof-tree-shift ()
   "A shifted tree drops the indentation of the levels shifted, and marks

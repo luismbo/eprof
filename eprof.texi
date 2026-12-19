@@ -225,8 +225,9 @@ every view, flame graphs and stack charts included.
 
 @table @kbd
 @kbditem{?, eprof-menu}
-Show a menu of the commands, if the @code{transient} package is
-available (it is part of Emacs 28 and later).
+Show a menu of the main commands, if the @code{transient} package is
+available (it is part of Emacs 28 and later).  @kbd{h} describes every
+key.
 @item 1, 2, 3, 4, 5, 6
 Switch to the call tree, flame graph, function list, stack chart, marker
 chart or marker table.
@@ -272,12 +273,21 @@ Copy the function's name.
 @kbditem{G, eprof-reload}
 Fetch the profile again, for profiles whose source can do that, such as
 a Lisp.
-@kbditem{E, eprof-export}
-Save the profile to a file.  @xref{Profile files}.
+@kbditem{L, eprof-find-file}
+Open another profile.  @xref{Profile files}.
+@kbditem{E, eprof-export-menu}
+Show a menu of ways to export the profile: @kbd{e} saves it to a file
+(@pxref{Profile files}), and @kbd{f} and @kbd{s} open it in the Firefox
+Profiler and speedscope, as do these keys:
 @kbditem{P, eprof-firefox-profiler}
 Open the profile in the Firefox Profiler; see above.
 @kbditem{W, eprof-speedscope}
 Open the profile in speedscope; see above.
+@item ,
+@itemx M-x eprof-display-menu
+@findex eprof-display-menu
+Show a menu of display options, such as lower-case names and stripes, with
+their values.  It stays open to change several.
 @end table
 
 Transforms rewrite the sampled stacks, and pile up, as in the Firefox
@@ -435,7 +445,7 @@ Open a profile, and show its call tree.  It can be one saved with
 (@pxref{File format}), one saved by Emacs's profiler (@pxref{Profiling Emacs}), the Firefox
 Profiler, speedscope, Chrome or Node.js, the output of @command{perf
 script}, or a file of folded stacks, as described below.
-@kbditem{E, eprof-export}
+@kbditem{E e, eprof-export}
 Save the profile to an @file{.eprof} file, after a summary of it, as
 comments.  It has the whole profile, whatever the views show, and where
 the source of each function is, but not the views' transforms and
