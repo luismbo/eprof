@@ -1,0 +1,32 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # The development version of Emacs changes even if eprof doesn't.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: silex/emacs:${{ matrix.emacs }}-ci
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first one is the oldest that eprof supports.
+        emacs: ["27.1", "28.2", "29.4", "30.2", "31.1", master]
+    # Don't fail because of changes in an Emacs that isn't released.
+    continue-on-error: ${{ matrix.emacs == 'master' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: emacs --version
+      # Emacs 30 and later have what eprof needs of it.
+      - run: >
+          git clone -q --depth 1 --branch 31.1.0.0
+          https://github.com/emacs-compat/compat ../compat
+      - run: make check LOAD_PATH="-L ../compat"

@@ -89,14 +89,17 @@
   <h2>Try it</h2>
   <p>With Emacs 29 or later, install it from its repository:</p>
   <pre>M-x package-vc-install RET https://github.com/luismbo/eprof RET</pre>
+  <p>With Emacs 27 or 28, install the <code>compat</code> package with
+  <kbd>M-x package-install</kbd>, clone the repository, and add this to your
+  init file, with the directory of the clone:</p>
+  <pre>(add-to-list 'load-path "~/src/eprof")
+(require 'eprof)</pre>
   <p>Then look at the profile shown on this page:</p>
   <pre>M-x eprof-demo</pre>
   <p>To profile Emacs itself, use <kbd>M-x profiler-start</kbd>, do something
   slow, and then use <kbd>M-x eprof-profiler-report</kbd>. To open a file, use
   <kbd>M-x eprof-find-file</kbd>. In any view, <kbd>?</kbd> shows a menu of
   what you can do.</p>
-  <p>Flame graphs and stack charts need Emacs 30.1 or later. The other views
-  work in Emacs 27.1 and later.</p>
 </main>
 
 <footer>eprof is free software, under the GNU General Public License, version 3 or

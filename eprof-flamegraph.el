@@ -64,11 +64,9 @@
 
 ;;; Code:
 
-(eval-when-compile
-  (when (< emacs-major-version 30)
-    (error "eprof-flamegraph.el needs Emacs 30.1 or later")))
-
 (require 'cl-lib)
+(require 'compat)
+(require 'subr-x)
 (require 'profiler)
 (require 'cursor-sensor)
 
@@ -222,7 +220,9 @@ widths are relative to."
         ((stringp entry) entry)
         ((symbolp entry) (symbol-name entry))
         (t (require 'help-fns)
-           (substring-no-properties (help-fns-function-name entry)))))
+           (if (fboundp 'help-fns-function-name)
+               (substring-no-properties (help-fns-function-name entry))
+             (format "%S" entry)))))
 
 (defun eprof-flamegraph--color (name)
   "Return a warm \"hot\" background color for the frame named NAME.
@@ -312,7 +312,8 @@ MAX-DEPTH is the deepest row."
                        (number-sequence max-depth 0 -1)
                      (number-sequence 0 max-depth)))
       (let ((x 0))
-        (dolist (seg (sort (aref rows depth) :key #'car))
+        (dolist (seg (sort (aref rows depth)
+                         (lambda (a b) (< (car a) (car b)))))
           (pcase-let* ((`(,x0 ,x1 ,frame) seg)
                        (node (eprof-flamegraph-frame-node frame))
                        (name (eprof-flamegraph--entry-name

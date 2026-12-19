@@ -35,9 +35,9 @@ make.  For now, they come from:
 - Common Lisp, through SLIME's `slime-sprof` contrib, which fetches the
   profiles of SBCL's `sb-sprof`.
 
-Flame graphs and stack charts need Emacs 30.1 or later; the other views
-work in Emacs 27.1 and later.  They are drawn by an adapted
-copy of [emacs-flamegraph](https://github.com/dgutov/emacs-flamegraph), in
+It needs Emacs 27.1 or later and, before Emacs 30.1, the `compat` package
+from GNU ELPA.  Flame graphs and stack charts are drawn by an adapted copy of
+[emacs-flamegraph](https://github.com/dgutov/emacs-flamegraph), in
 `eprof-flamegraph.el`.
 
 ## Using it
@@ -64,9 +64,14 @@ manual.
 
 ## Development
 
-`make check` runs the tests, and `make` compiles.  `make site` builds the
-web page in `_site`, with its screenshots, which are not kept in git.  It
-needs Emacs 30.1 with graphics, `xvfb-run`, `ffmpeg` and `makeinfo`.
+`make check` runs the tests, and `make` compiles.  Before Emacs 30, say
+where `compat` is: `make check LOAD_PATH="-L ~/src/compat"`.  GitHub Actions
+runs the tests on several versions, from Emacs 27.1 to its development
+version.
+
+`make site` builds the web page in `_site`, with its screenshots, which are
+not kept in git.  It needs Emacs with graphics, `xvfb-run`, `ffmpeg` and
+`makeinfo`.
 
 eprof is free software, under the GNU General Public License, version 3
 or later: see `LICENSE`.

@@ -4,7 +4,7 @@
 
 ;; Author: Luís Oliveira
 ;; Version: 0.1
-;; Package-Requires: ((emacs "27.1"))
+;; Package-Requires: ((emacs "27.1") (compat "30.1"))
 ;; Keywords: tools, lisp
 ;; URL: https://github.com/luismbo/eprof
 
@@ -36,13 +36,12 @@
 ;; profiles calls `eprof-show' with one, made by `eprof-parse-profile'
 ;; from a plist, and a backend (see `eprof-backend') that knows how to
 ;; show the sources of its functions, fetch it again, and so on.
-;;
-;; Flame graphs and stack charts need Emacs 30.1 or later.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'color)
+(require 'compat)
 (require 'hl-line)
 (require 'subr-x)
 (require 'url-util)
@@ -69,8 +68,7 @@
 ;;;
 ;;; Flame graphs and stack charts are drawn by eprof-flamegraph.el,
 ;;; a copy of emacs-flamegraph's flamegraph.el with its definitions
-;;; renamed, which needs Emacs 30.1 or later.  On older Emacsen, the
-;;; callers and callees of a function are shown as trees.
+;;; renamed.
 ;;;
 ;;; TODO: Use the flamegraph package from NonGNU ELPA instead of the
 ;;; copy, once it has the extension API this file needs (proposed to
@@ -78,20 +76,14 @@
 ;;; :sort, :color-function, :describe-function and :find-source-function
 ;;; arguments, and `flamegraph-node-at-point'.  That means renaming
 ;;; `eprof-flamegraph-' back to `flamegraph-' here, and changing
-;;; `eprof--flamegraph-available-p' to require `flamegraph'.
+;;; the `require' of it.
+
+(require 'eprof-flamegraph)
 
 (defgroup eprof nil
   "Views of statistical profiles."
   :prefix "eprof-"
   :group 'tools)
-
-(defcustom eprof-use-flamegraph t
-  "Whether to draw flame graphs, which needs Emacs 30.1 or later.
-When nil, or in older Emacsen, the function list shows the callers and
-callees of a function as trees, and \\[eprof-flame-graph] and
-\\[eprof-stack-chart] are unavailable."
-  :type 'boolean
-  :group 'eprof)
 
 (defcustom eprof-breadcrumb-name-width 30
   "Longest function name in a breadcrumb.
@@ -240,8 +232,6 @@ dark themes alike."
   "Face for column titles."
   :group 'eprof)
 
-(declare-function eprof-flamegraph-show "eprof-flamegraph")
-(declare-function eprof-flamegraph-node-at-point "eprof-flamegraph")
 (eval-when-compile (require 'profiler))
 (declare-function profiler-make-calltree "profiler")
 (defvar eprof-flamegraph-mode-map)
@@ -1539,7 +1529,6 @@ MENU is `view', `thread' or `range'."
 The current one is marked."
   (let* ((state (eprof--state))
          (inverted (eprof-state-inverted state))
-         (graphs (eprof--flamegraph-available-p))
          (timed (eprof--times-known-p
                  (eprof-state-profile state))))
     (cl-labels ((item (label command current &optional (active t))
@@ -1564,11 +1553,11 @@ The current one is marked."
             (tree "Call tree" nil)
             (tree "Inverted call tree" t)
             (item "Flame graph" 'eprof-flame-graph
-                  (eq eprof--view 'flamegraph) graphs)
+                  (eq eprof--view 'flamegraph))
             (item "Function list" 'eprof-function-list
                   (memq eprof--view '(table callers callees)))
             (item "Stack chart" 'eprof-stack-chart
-                  (eq eprof--view 'stack-chart) (and graphs timed))
+                  (eq eprof--view 'stack-chart) timed)
             (item "Marker chart" 'eprof-marker-chart
                   (eq eprof--view 'marker-chart))
             (item "Marker table" 'eprof-marker-table
@@ -2001,8 +1990,7 @@ the root of the main call tree to the node at point, when there is one;
                             (eprof-profile-names
                              (eprof--profile))))))
       (when f (list :function f))))
-   ((and (memq eprof--view '(flamegraph stack-chart))
-         (fboundp 'eprof-flamegraph-node-at-point))
+   ((memq eprof--view '(flamegraph stack-chart))
     (let ((node (eprof-flamegraph-node-at-point)))
       (when node
         (let ((path '()))
@@ -2012,7 +2000,7 @@ the root of the main call tree to the node at point, when there is one;
           ;; There is nothing to do with a GC.
           (unless (memq nil path)
             (list :function (car (last path)) :path (vconcat path)))))))
-   ((fboundp 'eprof-flamegraph-node-at-point)
+   (t
     (let ((node (eprof-flamegraph-node-at-point)))
       (when node
         (list :function (eprof--calltree-function node)))))))
@@ -2529,7 +2517,7 @@ Lisp, can do this."
 
 (defun eprof-menu ()
   "Show a menu of the commands of the profile views.
-Without transient, describe the mode instead."
+Without transient, which Emacs 27 lacks, describe the mode instead."
   (interactive)
   (if (require 'transient nil t)
       (progn (eprof--define-menus)
@@ -2632,7 +2620,7 @@ other views, while zooming forward moves to \\`]'.")
   "Return the face of every other line, or nil if there are no stripes.
 See `eprof-stripes' and `eprof-stripe-face'."
   (when eprof-stripes
-    (let ((extend (and (>= emacs-major-version 27) '(:extend t))))
+    (let ((extend '(:extend t)))
       (if (face-background 'eprof-stripe-face nil t)
           (append '(:inherit eprof-stripe-face) extend)
         ;; Move the default background 6% of the way to the foreground.
@@ -2645,7 +2633,7 @@ See `eprof-stripes' and `eprof-stripe-face'."
                             (append (cl-mapcar (lambda (b f)
                                                  (+ b (* 0.06 (- f b))))
                                                bg fg)
-                                    (and (>= emacs-major-version 27) '(2))))
+                                    '(2)))
                    ;; The colors are unknown, as in some terminals.
                    (if (eq (frame-parameter nil 'background-mode) 'dark)
                        "gray15"
@@ -3243,13 +3231,6 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 
 ;;;;; Flame graph view
 
-(defun eprof--flamegraph-available-p ()
-  "Whether flame graphs can be drawn, loading eprof-flamegraph.el."
-  (and eprof-use-flamegraph
-       (>= emacs-major-version 30)
-       (require 'eprof-flamegraph "eprof-flamegraph" t)
-       t))
-
 (defvar eprof-graph-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map eprof-view-common-map)
@@ -3535,11 +3516,8 @@ See `eprof-flame-graph-orientation'."
 (defun eprof-flame-graph (&optional reload)
   "Show the flame graph of the last profile.
 Called from outside the profile views, show the profile shown last.
-With prefix argument RELOAD, fetch it again first: see `eprof-reload'.
-This needs Emacs 30.1 or later."
+With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
   (interactive "P")
-  (unless (eprof--flamegraph-available-p)
-    (user-error "The flame graph needs Emacs 30.1 or later"))
   (eprof--call-with-profile
    reload (lambda (state) (eprof--show 'flamegraph state))))
 
@@ -3614,11 +3592,8 @@ The stack chart needs to know when each sample was taken, which not
 every profiler records.
 
 Called from outside the profile views, show the profile shown last.
-With prefix argument RELOAD, fetch it again first: see `eprof-reload'.
-This needs Emacs 30.1 or later."
+With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
   (interactive "P")
-  (unless (eprof--flamegraph-available-p)
-    (user-error "The stack chart needs Emacs 30.1 or later"))
   (eprof--call-with-profile
    reload
    (lambda (state)
@@ -3756,7 +3731,7 @@ Interactively, describe the function at point."
 Each line shows a function's self samples, where it was the innermost
 frame, and its total samples, with it anywhere on the stack.
 \\[eprof-table-select] shows a function's callers above its callees, all calls
-merged, and \\[eprof-function-list] removes them.  In Emacs 30.1 or later, these are flame graphs,
+merged, and \\[eprof-function-list] removes them.  These are flame graphs,
 or call trees after \\[eprof-toggle-callers-callees-graphs]; in either, \\[eprof-callers-and-callees] selects the function at
 point in turn.
 
@@ -3958,8 +3933,7 @@ main buffer's window."
 
 (defun eprof--side-graphs-p ()
   "Whether callers and callees are shown as flame graphs."
-  (and (not eprof--side-trees)
-       (eprof--flamegraph-available-p)))
+  (not eprof--side-trees))
 
 (defvar-local eprof--side-shown nil
   "The function whose callers or callees the buffer's tree shows.")
@@ -3996,9 +3970,6 @@ a flame graph, starts at its first line."
 (defun eprof-toggle-callers-callees-graphs ()
   "Show the callers and callees of functions as trees or flame graphs."
   (interactive)
-  (when (and eprof--side-trees
-             (not (eprof--flamegraph-available-p)))
-    (user-error "Flame graphs need Emacs 30.1 or later"))
   (setq eprof--side-trees (not eprof--side-trees))
   (message "Callers and callees are shown as %s"
            (if eprof--side-trees "call trees" "flame graphs"))
@@ -4457,10 +4428,7 @@ The stack chart always shows a single one, even if none was selected."
 
 (defun eprof--window-columns (window)
   "Return how many characters fit in a line of WINDOW."
-  (if (fboundp 'window-max-chars-per-line)
-      (window-max-chars-per-line window)
-    ;; Emacs 24.  Terminals need a column for the continuation glyph.
-    (- (window-width window) (if (display-graphic-p) 0 1))))
+  (window-max-chars-per-line window))
 
 (defun eprof--strip-refresh ()
   "Redraw the timeline in the current buffer."
@@ -5488,8 +5456,13 @@ the box zoomed into."
           (cl-loop for row in rows
                    repeat eprof--chart-marker-rows
                    concat (eprof--marker-line profile row range columns)
-                   ;; Otherwise, it has the face of the box below.
-                   concat (propertize "\n" 'face 'default))
+                   ;; Otherwise, it has the face of the box below.  In
+                   ;; Emacs 27, so does the rest of the line, unless the
+                   ;; background is given here, not inherited.
+                   concat (propertize
+                           "\n" 'face `(:background
+                                        ,(face-background 'default nil t)
+                                        :extend t :inherit default)))
           (if (> more 0)
               (propertize (format "… %d more rows of markers\n" more)
                           'face 'shadow)
@@ -5896,11 +5869,9 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
   "Menu of the profile views."
   '("Profile"
     ["Call tree" eprof-call-tree]
-    ["Flame graph" eprof-flame-graph
-     :active (eprof--flamegraph-available-p)]
+    ["Flame graph" eprof-flame-graph]
     ["Function list" eprof-function-list]
-    ["Stack chart" eprof-stack-chart
-     :active (eprof--flamegraph-available-p)]
+    ["Stack chart" eprof-stack-chart]
     ["Marker chart" eprof-marker-chart]
     ["Marker table" eprof-marker-table]
     ["Timeline" eprof-timeline
@@ -5984,7 +5955,6 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
       :selected (eq eprof-flame-graph-orientation 'bottom-up)]
      ["Callers and callees as flame graphs" eprof-toggle-callers-callees-graphs
       :style toggle
-      :active (eprof--flamegraph-available-p)
       :selected (eprof--side-graphs-p)]
      ["Markers above the stack chart" eprof-toggle-chart-markers
       :style toggle :selected eprof-chart-markers]
@@ -6672,6 +6642,7 @@ order in the Firefox Profiler is made up")
   "Return OBJECT, as `json-serialize' takes it, as JSON in UTF-8."
   (let ((json (if (fboundp 'json-serialize)
                   (json-serialize object)
+                ;; Before Emacs 30, it was optional.
                 (require 'json)
                 (defvar json-null)
                 (defvar json-false)

@@ -34,6 +34,7 @@ Both null and false are nil."
   (if (fboundp 'json-parse-buffer)
       (json-parse-buffer :object-type 'alist :null-object nil
                          :false-object nil)
+    ;; Before Emacs 30, it was optional.
     (require 'json)
     (defvar json-array-type) (defvar json-object-type) (defvar json-key-type)
     (defvar json-null) (defvar json-false)

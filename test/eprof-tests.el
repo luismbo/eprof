@@ -1,5 +1,13 @@
 ;;; eprof-tests.el --- Tests of eprof -*- lexical-binding: t; -*-
 (require 'eprof)
+
+(defun eprof-tests--enlarge-frame ()
+  "Make room for windows in batch mode, whose frame is tiny before Emacs 28."
+  (when (and noninteractive (< (frame-height) 24))
+    (set-frame-width nil 80)
+    (set-frame-height nil 25)))
+
+(eprof-tests--enlarge-frame)
 (require 'ert)
 (require 'let-alist)
 
@@ -393,7 +401,9 @@ function names, outermost first."
             (let ((reply (request "GET / HTTP/1.1\r\n\r\n")))
               (should (string-prefix-p "HTTP/1.1 404 " reply))
               (should-not (string-match-p "{" reply)))))
-      (mapc (lambda (server) (delete-process (cdr server))) eprof--servers))))
+      (mapc (lambda (server) (delete-process (cdr server))) eprof--servers)
+      ;; Waiting for the replies makes Emacs 27 shrink it again.
+      (eprof-tests--enlarge-frame))))
 
 (defun eprof-tests--speedscope (profile)
   "Return PROFILE in speedscope's format, parsed, after checking it."
@@ -523,10 +533,10 @@ function names, outermost first."
 
 (ert-deftest eprof-menus ()
   "The transient menus can be defined."
-  (when (require 'transient nil t)
-    (eprof--define-menus)
-    (should (commandp 'eprof--menu))
-    (should (commandp 'eprof--transform-menu))))
+  (skip-unless (require 'transient nil t))
+  (eprof--define-menus)
+  (should (commandp 'eprof--menu))
+  (should (commandp 'eprof--transform-menu)))
 
 (ert-deftest eprof-tree-shift ()
   "A shifted tree drops the indentation of the levels shifted, and marks
@@ -551,8 +561,7 @@ the lines of shallower nodes."
 (ert-deftest eprof-flame-graph ()
   "The flame graph and stack chart are drawn with lib/eprof-flamegraph.el,
 and map their frames back to the profile's functions."
-  (if (not (eprof--flamegraph-available-p))
-      (should (< emacs-major-version 30))
+  (progn
     (let ((eprof--state (eprof-tests--timed-state)))
       (dolist (view '(flamegraph stack-chart))
         (let ((buffer (eprof-tests--graph-buffer view)))
@@ -683,7 +692,7 @@ and map their frames back to the profile's functions."
   "The description's \"Callers and callees\" quits it and shows them,
 from the profile view the description came from."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -805,7 +814,7 @@ unless these are all in upper case."
 
 (ert-deftest eprof-flame-graph-orientation ()
   "The flame graph can be drawn bottom-up, with downcased names."
-  (when (eprof--flamegraph-available-p)
+  (progn
     (let ((eprof--state (eprof--make-state
                                (eprof-tests--profile) nil))
           (eprof-downcase-names t)
@@ -830,7 +839,7 @@ unless these are all in upper case."
   "Switching views from the callers' window uses the profile's window,
 and kills the buffers of callers and callees."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -898,7 +907,7 @@ and kills the buffers of callers and callees."
   "The key that shows a function's callers and callees hides them too."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
         (eprof-show-timeline nil)
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (let ((main (progn (delete-other-windows)
@@ -940,7 +949,7 @@ and kills the buffers of callers and callees."
 (ert-deftest eprof-side-trees-start-at-top ()
   "The callers and callees of another function start at their first line."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (let* ((main (progn (delete-other-windows)
@@ -979,7 +988,7 @@ and kills the buffers of callers and callees."
 loaded profiles get buffers of their own."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
         (file (make-temp-file "eprof" nil ".sprof"))
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1064,8 +1073,6 @@ loaded profiles get buffers of their own."
               ;; This profile has no sample times.
               (should (eq enabled
                           (pcase label
-                            ("Flame graph"
-                             (eprof--flamegraph-available-p))
                             ((or "Stack chart" "Timeline") nil)
                             (_ t)))))
             ;; The call tree's entries show the keys that do the same.
@@ -1171,7 +1178,7 @@ loaded profiles get buffers of their own."
   "The strip selects threads and time ranges for the view under it."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline t)
-        (eprof-use-flamegraph nil)
+        (eprof--side-trees t)
         (file (make-temp-file "eprof" nil ".sprof")))
     (save-window-excursion
       (unwind-protect
@@ -1257,7 +1264,7 @@ loaded profiles get buffers of their own."
   (let* ((state (eprof-tests--timed-state))
          (profile (eprof-state-profile state))
          (eprof-show-timeline t)
-         (eprof-use-flamegraph nil))
+         (eprof--side-trees t))
     (should (equal (nth 1 (eprof--sample-at profile 1 '(28000 . 29000)))
                    30000))
     (should-not (eprof--sample-at profile 1 '(90000 . 91000)))
@@ -1422,7 +1429,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-thread-menu-mark ()
   "The thread menu marks the thread that the view shows."
-  (skip-unless (eprof--flamegraph-available-p))
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline nil))
     (cl-flet ((marked ()
@@ -1447,7 +1453,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
   "The timeline's spot follows point, but not scrolling, and is cleared."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline t)
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1533,7 +1539,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
   "`o' goes to the timeline, showing it, and back."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline nil)
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1564,7 +1570,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline nil)
         (eprof-full-frame nil)
-        (eprof-use-flamegraph nil)
+        (eprof--side-trees t)
         (one (get-buffer-create "a-source"))
         (two (get-buffer-create "a-repl"))
         (split-width-threshold nil)
@@ -1642,10 +1648,9 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-timeline-chart-thread ()
   "The timeline marks the single thread that the stack chart shows."
-  (skip-unless (eprof--flamegraph-available-p))
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline t)
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1693,7 +1698,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-chart-view ()
   "The chart has the timeline's width, and finds the calls of a sample."
-  (skip-unless (eprof--flamegraph-available-p))
   (let ((state (eprof-tests--chart-state
                 :cpu '(10000 20000 30000 120000 130000 140000 150000)
                 '(10000 20000 30000 40000 50000 60000 70000)))
@@ -1743,7 +1747,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-graph-resize ()
   "Graphs follow the width of their window, keeping zoom and point."
-  (skip-unless (eprof--flamegraph-available-p))
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline nil))
     (save-window-excursion
@@ -1788,7 +1791,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 (ert-deftest eprof-function-list ()
   "The function list shows callers and callees only when asked to."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1814,7 +1817,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
   "Quitting a view also removes the windows that came with it."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline nil)
-        (eprof-use-flamegraph nil))
+        (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -2016,7 +2019,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-chart-markers ()
   "Traced calls and marked code are above the stack chart's stacks."
-  (skip-unless (eprof--flamegraph-available-p))
   (let ((state (eprof--make-state (eprof-tests--marked-profile)
                                         nil))
         (eprof-show-timeline nil)
@@ -2062,7 +2064,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-firefox-markers ()
   "The Firefox Profiler gets markers, and no stacks during GC."
-  (skip-unless (fboundp 'let-alist))
   (let* ((state (eprof--make-state (eprof-tests--marked-profile)
                                          nil))
          (object (eprof--firefox-profile state))

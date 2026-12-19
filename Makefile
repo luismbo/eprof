@@ -1,4 +1,6 @@
 EMACS ?= emacs
+# Before Emacs 30, this needs to have -L and the directory of compat.
+LOAD_PATH ?=
 ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
 	eprof-folded.el eprof-perf.el eprof-import.el eprof-firefox.el \
 	eprof-speedscope.el eprof-chrome.el
@@ -9,13 +11,13 @@ all: compile
 compile: $(ELCS)
 
 %.elc: %.el
-	$(EMACS) -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' \
+	$(EMACS) -Q --batch -L . $(LOAD_PATH) --eval '(setq byte-compile-error-on-warn t)' \
 		-f batch-byte-compile $<
 
 eprof.elc: eprof-flamegraph.elc
 
 check: compile
-	$(EMACS) -Q --batch -L . -L test -l eprof-tests -l eprof-emacs-tests \
+	$(EMACS) -Q --batch -L . $(LOAD_PATH) -L test -l eprof-tests -l eprof-emacs-tests \
 		-l eprof-folded-tests -l eprof-perf-tests -l eprof-firefox-tests \
 		-l eprof-speedscope-tests -l eprof-chrome-tests \
 		-f ert-run-tests-batch-and-exit
@@ -31,7 +33,7 @@ site: compile
 	rm -rf _site _shots
 	mkdir -p _site/images _shots
 	cp site/index.html site/style.css _site
-	SHOTS=$(CURDIR)/_shots $(XVFB) $(EMACS) -Q -L . -l site/shots.el
+	SHOTS=$(CURDIR)/_shots $(XVFB) $(EMACS) -Q -L . $(LOAD_PATH) -l site/shots.el
 	cp _shots/*.png _site/images
 	ffmpeg -v error -y -f concat -i _shots/timeline/frames.txt \
 		-vf "fps=20,scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 \

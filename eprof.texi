@@ -83,8 +83,9 @@ Node.js, the output of Linux's @command{perf}, or folded stacks.
 @xref{Profile files}.
 @end itemize
 
-Flame graphs and stack charts need Emacs 30.1 or later; the other views
-work in Emacs 27.1 and later.
+eprof needs Emacs 27.1 or later and, before Emacs 30.1, the @code{compat}
+package from GNU ELPA.  With Emacs 27, the menus need the
+@code{transient} package; without it, @kbd{?} describes the keys instead.
 
 @menu
 * Profiling Emacs::     Profiles of Emacs's native profiler.
@@ -150,27 +151,25 @@ expanded.  The column titles are in the header line, so that they stay
 in view, followed by the view's name and the transforms.
 
 @cmditem{eprof-flame-graph}
-Show a flame graph.  This needs Emacs 30.1 or later.  Flame graphs
-are drawn by a copy of the @code{flamegraph} package from NonGNU ELPA,
-included with eprof as @file{eprof-flamegraph.el}.
+Show a flame graph.  Flame graphs are drawn by an adapted copy of the
+@code{flamegraph} package from NonGNU ELPA, included with eprof as
+@file{eprof-flamegraph.el}.
 
 @cmditem{eprof-function-list}
 Show a table of functions, with their self and total samples.
 @kbd{RET} on a function shows its callers above its callees, all its
-calls merged, as flame graphs in Emacs 30.1 or later (see
-@code{eprof-use-flamegraph}) and as trees otherwise.  This
-command removes them again.
+calls merged, as flame graphs or as trees: @kbd{|} switches between
+them.  This command removes them again.
 
 @cmditem{eprof-stack-chart}
 Show the stack chart of one thread: a timeline where each box is a
 call, as wide as the time it lasted, under its caller.  It needs
-Emacs 30.1 or later, and samples whose time was recorded, which not
-every profiler records.
+samples whose time was recorded, which not every profiler records.
 
 @cmditem{eprof-timeline}
 Show or hide the timeline, a strip above the view that shows the CPU
 usage of each thread over time.  It needs samples whose time was
-recorded, as the stack chart does, but works in any version of Emacs;
+recorded, as the stack chart does;
 see below.
 
 @cmditem{eprof-marker-chart}
