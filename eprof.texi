@@ -73,7 +73,8 @@ fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
 @item
 Emacs itself, through its native profiler.  @xref{Profiling Emacs};
 @item
-files saved by eprof, or of folded stacks.  @xref{Profile files}.
+files saved by eprof, the output of Linux's @command{perf}, or folded
+stacks.  @xref{Profile files}.
 @end itemize
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
@@ -414,8 +415,8 @@ background a little toward the foreground, which suits any theme.
 Open a profile, and show its call tree.  It can be one saved with
 @code{eprof-export}, which comes with its transforms and filters, and
 whose functions' sources are where they were when it was saved, one
-saved by Emacs's profiler (@pxref{Profiling Emacs}), or a file of folded
-stacks, as described below.
+saved by Emacs's profiler (@pxref{Profiling Emacs}), the output of
+@command{perf script}, or a file of folded stacks, as described below.
 @kbditem{E, eprof-export}
 Save the profile to a file, after a report of what the views show, as
 comments.  It keeps the source locations of the functions, for viewing
@@ -424,6 +425,29 @@ saves instead the stacks shown, in the folded stacks format of other
 flame graph tools, and one ending in @file{.json} or @file{.json.gz},
 the whole profile in the Firefox Profiler's format.
 @end table
+
+@cindex perf
+To see a profile made by Linux's @command{perf}, save what
+@command{perf script} prints, and open that file, whatever its name:
+
+@example
+perf record -g ./program
+perf script > program.perf
+@end example
+
+If many stacks begin with @samp{[unknown]} or the name of a library in
+brackets, they are incomplete: @option{-g} needs programs and libraries
+compiled with frame pointers, which those of many systems are not.  Use
+@samp{perf record --call-graph dwarf} instead, which does not need them,
+but makes much larger recordings.
+
+It has the thread and time of each sample, so every view but those of
+markers works.  Samples of several events, as of cycles and page faults,
+are not shown together: if there are many, eprof asks which.  Every sample
+counts as one, whatever its period.  Functions are grouped by library, for
+@kbd{C}, with those of the kernel together.  If the output has source
+lines, from @command{perf script -F +srcline}, @kbd{v} shows the first
+line seen of a function.
 
 @cindex folded stacks
 Folded stacks, or collapsed stacks, are the text format that

@@ -1185,6 +1185,7 @@ methods work for any type.")
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
 (autoload 'eprof-folded-read-file "eprof-folded")
+(autoload 'eprof-perf-read-file "eprof-perf")
 (autoload 'eprof-profiler-report "eprof-emacs" nil t)
 
 (defvar eprof-source-backends '((:emacs . eprof-emacs-file-backend))
@@ -6216,7 +6217,8 @@ Those profiles all came from SLIME."
                        :inverted (plist-get view :inverted)))
      data)))
 
-(defvar eprof-file-readers '(eprof-emacs-read-file eprof-folded-read-file)
+(defvar eprof-file-readers
+  '(eprof-emacs-read-file eprof-perf-read-file eprof-folded-read-file)
   "Functions that read profiles of other formats, for `eprof-find-file'.
 Each is called with the name of the file, in a buffer with its
 contents, and returns a profile made by `eprof-parse-profile', or nil
@@ -6226,8 +6228,9 @@ if the file is not in its format.")
   "Load a profile from FILE, and show it.
 FILE may have been written by `eprof-export', or be in one of the
 formats of `eprof-file-readers': the profiles that
-`profiler-report-write-profile' saves, and folded stacks.  The
-transforms and filters of those that `eprof-export' wrote are restored.
+`profiler-report-write-profile' saves, the output of `perf script', and
+folded stacks.  The transforms and filters of those that `eprof-export'
+wrote are restored.
 As it is not in a running program, the disassembly of its functions is
 not available, but their sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))

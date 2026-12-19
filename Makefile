@@ -1,5 +1,6 @@
 EMACS ?= emacs
-ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-folded.el
+ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-folded.el \
+	eprof-perf.el
 ELCS = $(ELS:.el=.elc)
 
 all: compile
@@ -14,7 +15,7 @@ eprof.elc: eprof-flamegraph.elc
 
 check: compile
 	$(EMACS) -Q --batch -L . -L test -l eprof-tests -l eprof-emacs-tests \
-		-l eprof-folded-tests \
+		-l eprof-folded-tests -l eprof-perf-tests \
 		-f ert-run-tests-batch-and-exit
 
 clean:
@@ -26,4 +27,4 @@ eprof-emacs.elc: eprof.elc
 
 eprof-demo.elc: eprof-emacs.elc
 
-eprof-folded.elc: eprof.elc
+eprof-folded.elc eprof-perf.elc: eprof.elc
