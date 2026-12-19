@@ -26,9 +26,10 @@
 ;; only keeps the innermost frames: 16 by default, or
 ;; `profiler-max-stack-depth'.  As `profiler-report' does, this looks for
 ;; the missing frames in other backtraces: see `eprof-emacs--parents'.
-;; Those not found are shown as a frame named "…".  CPU profiles count samples, one every
-;; `profiler-sampling-interval' nanoseconds, and memory profiles count the
-;; bytes allocated.  The profiler records neither when samples were taken
+;; Those not found are shown as a frame named "…".
+;;
+;; CPU profiles count samples, one every `profiler-sampling-interval'
+;; nanoseconds, and memory profiles count the bytes allocated.  The profiler records neither when samples were taken
 ;; nor threads, so there is no timeline or stack chart.
 ;;
 ;; Functions are grouped by the library that defines them.  Those defined
@@ -209,12 +210,16 @@ TYPE is `cpu' or `memory'."
                                (list stack 0 (gethash stack counts)))
                              (nreverse order))))))
 
+(defun eprof-emacs--running-p (type)
+  "Whether the profiler is making a profile of TYPE, `cpu' or `memory'."
+  (if (eq type 'cpu)
+      (and (fboundp 'profiler-cpu-running-p) (profiler-cpu-running-p))
+    (profiler-memory-running-p)))
+
 (defun eprof-emacs--recorded-p (type)
   "Whether the profiler has, or is making, a profile of TYPE."
-  (if (eq type 'cpu)
-      (or profiler-cpu-log
-          (and (fboundp 'profiler-cpu-running-p) (profiler-cpu-running-p)))
-    (or profiler-memory-log (profiler-memory-running-p))))
+  (or (if (eq type 'cpu) profiler-cpu-log profiler-memory-log)
+      (eprof-emacs--running-p type)))
 
 (defun eprof-emacs--profile (type)
   "Return the profiler's last profile of TYPE, `cpu' or `memory'.
@@ -225,11 +230,10 @@ If it is running, take what it recorded so far: it then starts another."
   ;; Reading the log of a running profiler empties it, so do it once, and
   ;; keep it where `profiler-report' does.
   (let ((log (if (eq type 'cpu)
-                 (if (and (fboundp 'profiler-cpu-running-p)
-                          (profiler-cpu-running-p))
+                 (if (eprof-emacs--running-p 'cpu)
                      (setq profiler-cpu-log (profiler-cpu-log))
                    profiler-cpu-log)
-               (if (profiler-memory-running-p)
+               (if (eprof-emacs--running-p 'memory)
                    (setq profiler-memory-log (profiler-memory-log))
                  profiler-memory-log))))
     (eprof-parse-profile (eprof-emacs--profile-data log type))))

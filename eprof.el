@@ -1180,6 +1180,7 @@ of the generic functions `eprof-backend-fetch',
 `eprof-backend-file-lines' and `eprof-backend-help'.  The default
 methods work for any type.")
 
+(autoload 'eprof-demo "eprof-demo" nil t)
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
 (autoload 'eprof-profiler-report "eprof-emacs" nil t)

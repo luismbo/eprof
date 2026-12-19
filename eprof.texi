@@ -97,7 +97,19 @@ were profiled, this shows the CPU profile; with a prefix argument, it
 asks which to show.  If the profiler is still running, this shows what it
 recorded since the last report, and @kbd{G} in the views, what it
 recorded since then.
+@cmditem{eprof-demo}
+Profile a demo program, which takes a second or two, and show its
+CPU profile.
 @end table
+
+The demo makes an index of the symbols in some Emacs Lisp code twice.
+@code{eprof-demo-slow-index} has performance problems that are common in
+Emacs Lisp, such as calling @code{line-number-at-pos} or @code{concat} in
+a loop, and @code{eprof-demo-fast-index} the usual solutions, with the
+same steps, so that you can compare them in the profile.  Its memory
+profile, with @kbd{C-u M-x eprof-profiler-report}, shows which steps
+make work for the garbage collector.  The commentary of
+@file{eprof-demo.el} suggests what to look at.
 
 @code{eprof-find-file} opens the profiles that
 @code{profiler-report-write-profile} saves.

@@ -1,5 +1,5 @@
 EMACS ?= emacs
-ELS = eprof-flamegraph.el eprof.el eprof-emacs.el
+ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el
 ELCS = $(ELS:.el=.elc)
 
 all: compile
@@ -22,3 +22,5 @@ clean:
 .PHONY: all compile check clean
 
 eprof-emacs.elc: eprof.elc
+
+eprof-demo.elc: eprof-emacs.elc
