@@ -1,0 +1,22 @@
+EMACS ?= emacs
+ELS = eprof-flamegraph.el eprof.el
+ELCS = $(ELS:.el=.elc)
+
+all: compile
+
+compile: $(ELCS)
+
+%.elc: %.el
+	$(EMACS) -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' \
+		-f batch-byte-compile $<
+
+eprof.elc: eprof-flamegraph.elc
+
+check: compile
+	$(EMACS) -Q --batch -L . -L test -l eprof-tests \
+		-f ert-run-tests-batch-and-exit
+
+clean:
+	rm -f *.elc test/*.elc
+
+.PHONY: all compile check clean

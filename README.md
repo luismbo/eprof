@@ -1,0 +1,47 @@
+# eprof
+
+Views of statistical profiles in Emacs, modeled on the
+[Firefox Profiler](https://profiler.firefox.com) and
+[speedscope](https://www.speedscope.app):
+
+- a call tree, top-down or inverted;
+- a flame graph;
+- a function list, with the callers and callees of a function;
+- a stack chart, a timeline of one thread's calls;
+- a timeline of each thread's CPU usage, to select time ranges;
+- a chart and a table of markers, such as garbage collections.
+
+Transforms (focus, merge, drop, collapse), filters, searches and time
+ranges apply to every view at once.  Profiles can be saved, with what the
+views show, and opened in the Firefox Profiler.
+
+eprof does not profile programs: it shows the profiles that profilers
+make.  For now, they come from Common Lisp, through SLIME's
+`slime-sprof` contrib, which fetches the profiles of SBCL's
+`sb-sprof`.
+
+Flame graphs and stack charts need Emacs 30.1 or later; the other views
+work in Emacs 27.1 and later.  They are drawn by a copy of
+[emacs-flamegraph](https://github.com/dgutov/emacs-flamegraph), renamed,
+in `eprof-flamegraph.el`.
+
+## Using it
+
+`M-x eprof-find-file` opens a profile saved with `eprof-export`.  In the
+views, `?` shows a menu of the commands, and `1` to `7` switch views.
+The manual, `eprof.texi`, describes them all.
+
+## For programs that make profiles
+
+A profile is a plist, described by `eprof-parse-profile`, shown by
+`eprof-show`.  Its backend, an object with methods for the
+`eprof-backend-` generic functions, shows the sources of functions,
+fetches the profile again, and so on.  See "Writing a backend" in the
+manual.
+
+## Development
+
+`make check` runs the tests, and `make` compiles.
+
+eprof is free software, under the GNU General Public License, version 3
+or later: see `LICENSE`.

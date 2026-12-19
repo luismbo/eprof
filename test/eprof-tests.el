@@ -1,0 +1,2092 @@
+;;; eprof-tests.el --- Tests of eprof -*- lexical-binding: t; -*-
+(require 'eprof)
+(require 'ert)
+(require 'let-alist)
+
+(defvar eprof-flamegraph--top)
+
+;;; A small profile, of a Lisp program.
+;;;
+;;;   0 main   1 a   2 b   3 c   4 malloc (foreign)
+;;;
+;;; Stacks, outermost first, with their sample counts:
+;;;   main a b      3   (thread 0)
+;;;   main a c      2   (thread 0)
+;;;   main b        4   (thread 1)
+;;;   main a b a b  1   (thread 0)
+;;;   main malloc   1   (thread 1)
+;;;
+;;; The timeline, in the order the samples were taken:
+;;;   thread 0: main a b x2, main a c x2, main a b, main a b a b
+;;;   thread 1: main b x2, main malloc, main b x2
+
+(defun eprof-tests--profile ()
+  (eprof-parse-profile
+   '(:group-label "package"
+     :hideable ("Swank" . "swank")
+     :case-folded t
+     :mode :cpu
+     :interval 0.01
+     :threads ("main thread" "worker")
+     :functions (("MAIN" "CL-USER" :lisp)
+                 ("FOO::A" "FOO" :lisp)
+                 ("FOO::B" "FOO" :lisp)
+                 ("BAR::C" "BAR" :lisp)
+                 ("malloc" nil :foreign))
+     ;; (FUNCTION-ID PREFIX), indexed by stack id
+     :stacks ((0 nil)                   ; 0: main
+              (1 0)                     ; 1: main a
+              (2 1)                     ; 2: main a b
+              (3 1)                     ; 3: main a c
+              (2 0)                     ; 4: main b
+              (1 2)                     ; 5: main a b a
+              (2 5)                     ; 6: main a b a b
+              (4 0))                    ; 7: main malloc
+     :samples ((2 0 3) (3 0 2) (4 1 4) (6 0 1) (7 1 1))
+     :timeline ((2 0 2) (4 1 2) (3 0 2) (2 0 1) (7 1 1) (4 1 2) (6 0 1)))))
+
+(defun eprof-tests--graph-buffer (view)
+  "Return a scratch buffer for a flame graph or stack chart VIEW."
+  (let ((buffer (get-buffer-create " *eprof-test*")))
+    (with-current-buffer buffer
+      (setq eprof--view view))
+    buffer))
+
+(defun eprof-tests--kill-buffers ()
+  "Kill every profile buffer, and the help buffer."
+  (dolist (buffer (buffer-list))
+    (when (or (string-prefix-p "*eprof: " (buffer-name buffer))
+              (equal (buffer-name buffer) (help-buffer)))
+      (kill-buffer buffer))))
+
+(defun eprof-tests--stacks (samples)
+  "Return SAMPLES as a sorted list of (STACK-AS-LIST . COUNT)."
+  (sort (mapcar (lambda (s) (cons (append (car s) nil) (cdr s))) samples)
+        (lambda (a b) (string< (format "%S" a) (format "%S" b)))))
+
+(defun eprof-tests--transform (&rest transforms)
+  (eprof-tests--stacks
+   (eprof--transform-samples (eprof-tests--profile)
+                                   :transforms transforms)))
+
+(defun eprof-tests--tree (node)
+  "Return NODE's subtree as nested lists (FUNC TOTAL SELF CHILDREN...)."
+  (cons (eprof-node-func node)
+        (cons (eprof-node-total node)
+              (cons (eprof-node-self node)
+                    (mapcar #'eprof-tests--tree
+                            (eprof-node-children node))))))
+
+(ert-deftest eprof-parse-profile ()
+  "Stacks are rebuilt from the prefix table, outermost frame first."
+  (let ((profile (eprof-tests--profile)))
+    (should (equal (aref (eprof-profile-samples profile) 3)
+                   [[0 1 2 1 2] 0 1]))
+    (should (equal (gethash "BAR::C" (eprof-profile-names profile)) 3))))
+
+(ert-deftest eprof-transform-none ()
+  (should (equal (eprof-tests--transform)
+                 '(((0 1 2 1 2) . 1) ((0 1 2) . 3) ((0 1 3) . 2)
+                   ((0 2) . 4) ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-focus-subtree ()
+  (should (equal (eprof-tests--transform '(focus-subtree [0 1] nil))
+                 '(((1 2 1 2) . 1) ((1 2) . 3) ((1 3) . 2)))))
+
+(ert-deftest eprof-transform-focus-subtree-inverted ()
+  "In the inverted tree, the path starts from the innermost frame."
+  (should (equal (eprof-tests--transform '(focus-subtree [2 1] t))
+                 '(((0 1 2 1) . 1) ((0 1) . 3)))))
+
+(ert-deftest eprof-transform-focus-function ()
+  "Focusing on a function starts stacks at its outermost frame."
+  (should (equal (eprof-tests--transform '(focus-function 2))
+                 '(((2 1 2) . 1) ((2) . 3) ((2) . 4)))))
+
+(ert-deftest eprof-transform-merge-function ()
+  (should (equal (eprof-tests--transform '(merge-function 1))
+                 '(((0 2 2) . 1) ((0 2) . 3) ((0 2) . 4) ((0 3) . 2)
+                   ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-merge-call-node ()
+  "Merging a call node keeps other calls of its function."
+  (should (equal (eprof-tests--transform '(merge-call-node [0 1]))
+                 '(((0 2 1 2) . 1) ((0 2) . 3) ((0 2) . 4) ((0 3) . 2)
+                   ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-drop-function ()
+  (should (equal (eprof-tests--transform '(drop-function 1))
+                 '(((0 2) . 4) ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-collapse-function-subtree ()
+  (should (equal (eprof-tests--transform
+                  '(collapse-function-subtree 1))
+                 '(((0 1) . 1) ((0 1) . 2) ((0 1) . 3) ((0 2) . 4)
+                   ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-collapse-recursion ()
+  "Indirect recursion collapses to the outermost call."
+  (should (equal (eprof-tests--transform '(collapse-recursion 1))
+                 '(((0 1 2) . 1) ((0 1 2) . 3) ((0 1 3) . 2) ((0 2) . 4)
+                   ((0 4) . 1)))))
+
+(ert-deftest eprof-transform-collapse-direct-recursion ()
+  (let ((profile (eprof-parse-profile
+                  '(:functions (("F" nil :lisp) ("G" nil :lisp))
+                    :threads ("t")
+                    :stacks ((0 nil) (0 0) (0 1) (1 2) (0 3))
+                    :samples ((4 0 1))))))
+    (should (equal (eprof-tests--stacks
+                    (eprof--transform-samples
+                     profile :transforms '((collapse-direct-recursion 0))))
+                   '(((0 1 0) . 1))))))
+
+(ert-deftest eprof-transform-collapse-group ()
+  "Consecutive frames of a package become one pseudo-function."
+  (let* ((profile (eprof-tests--profile))
+         (id (eprof--group-function profile "FOO")))
+    (should (= id 5))
+    (should (equal (eprof--function-name profile id) "FOO (package)"))
+    (should (equal (eprof-tests--stacks
+                    (eprof--transform-samples
+                     profile :transforms `((collapse-group "FOO" ,id))))
+                   '(((0 4) . 1) ((0 5 3) . 2) ((0 5) . 1) ((0 5) . 3)
+                     ((0 5) . 4))))))
+
+(ert-deftest eprof-transform-stack ()
+  "Transforms apply in order."
+  (should (equal (eprof-tests--transform '(focus-function 1)
+                                               '(merge-function 2))
+                 '(((1 1) . 1) ((1 3) . 2) ((1) . 3)))))
+
+(ert-deftest eprof-thread-and-filter ()
+  (let ((profile (eprof-tests--profile)))
+    (should (equal (eprof-tests--stacks
+                    (eprof--transform-samples profile :thread 1))
+                   '(((0 2) . 4) ((0 4) . 1))))
+    (should (equal (eprof-tests--stacks
+                    (eprof--transform-samples profile
+                                                    :filter "bar::, MALLOC"))
+                   '(((0 1 3) . 2) ((0 4) . 1))))))
+
+(ert-deftest eprof-build-tree ()
+  (let ((samples (eprof--transform-samples (eprof-tests--profile))))
+    (should (equal (eprof-tests--tree (eprof--build-tree samples))
+                   '(nil 11 0
+                         (0 11 0
+                            (1 6 0
+                               (2 4 3 (1 1 0 (2 1 1)))
+                               (3 2 2))
+                            (2 4 4)
+                            (4 1 1)))))))
+
+(ert-deftest eprof-build-inverted-tree ()
+  "Only the roots of the inverted tree have self samples."
+  (let ((samples (eprof--transform-samples (eprof-tests--profile))))
+    (should (equal (eprof-tests--tree
+                    (eprof--build-tree samples t))
+                   '(nil 11 0
+                         (2 8 8
+                            (0 4 0)
+                            (1 4 0 (0 3 0) (2 1 0 (1 1 0 (0 1 0)))))
+                         (3 2 2 (1 2 0 (0 2 0)))
+                         (4 1 1 (0 1 0)))))))
+
+(ert-deftest eprof-callers-and-callees ()
+  "The trees of callers and callees merge every call of a function, counting from its
+outermost frame."
+  (let ((samples (eprof--transform-samples (eprof-tests--profile))))
+    (should (equal (eprof-tests--tree
+                    (eprof--callees-tree samples 1))
+                   '(nil 6 0 (1 6 0 (2 4 3 (1 1 0 (2 1 1))) (3 2 2)))))
+    (should (equal (eprof-tests--tree
+                    (eprof--callers-tree samples 2))
+                   '(nil 8 0 (2 8 8 (0 4 0) (1 4 0 (0 4 0))))))))
+
+(ert-deftest eprof-function-table ()
+  "Total counts a sample once per function, however deep its recursion."
+  (let* ((samples (eprof--transform-samples (eprof-tests--profile)))
+         (table (eprof--function-table samples 5)))
+    (should (equal (car table) [0 0 8 2 1]))
+    (should (equal (cdr table) [11 6 8 2 1]))))
+
+(ert-deftest eprof-breadcrumbs ()
+  "Breadcrumbs elide the middle steps to fit, and lead back to a step."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil)))
+    (setf (eprof-state-transforms eprof--state)
+          '((drop-function 3) (merge-function 2) (focus-function 1)))
+    (should (equal (substring-no-properties
+                    (eprof--breadcrumbs eprof--state))
+                   "CPU · all threads › Focus: FOO::A › Merge: FOO::B › Drop: BAR::C"))
+    (let ((short (eprof--breadcrumbs eprof--state 50)))
+      (should (equal (substring-no-properties short)
+                     "CPU · all threads › … 2 more › Drop: BAR::C"))
+      (should (eq (get-text-property (string-match "…" short)
+                                     'eprof-crumb short)
+                  'menu)))
+    (eprof--pop-to 1)
+    (should (equal (eprof-state-transforms eprof--state)
+                   '((focus-function 1))))
+    (should (equal (eprof--abbreviate "(LAMBDA (X) :IN FOO::BAR)" 15)
+                   "(LAMBDA…O::BAR)"))))
+
+(ert-deftest eprof-export-and-load ()
+  "An exported profile starts with a report, and loads back with its
+transforms; folded stacks have one line per stack shown."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (file (make-temp-file "eprof" nil ".sprof"))
+        (folded (make-temp-file "eprof" nil ".folded")))
+    (unwind-protect
+        (progn
+          ;; A collapsed package adds a pseudo-function to the profile.
+          (setf (eprof-state-transforms eprof--state)
+                (list (list 'collapse-group "FOO"
+                            (eprof--group-function
+                             (eprof--profile) "FOO"))))
+          (eprof-export file)
+          (eprof-export folded)
+          (with-temp-buffer
+            (insert-file-contents file)
+            (should (looking-at ";;; -\\*- mode: lisp-data"))
+            (should (search-forward ";;;         8  72.7%        10  90.9%  FOO (package)"
+                                    nil t)))
+          (with-temp-buffer
+            (insert-file-contents folded)
+            (should (equal (sort (split-string (buffer-string) "\n" t) #'string<)
+                           '("MAIN;FOO_(package) 1" "MAIN;FOO_(package) 3"
+                             "MAIN;FOO_(package) 4"
+                             "MAIN;FOO_(package);BAR::C 2" "MAIN;malloc 1"))))
+          (let ((old eprof--state))
+            (eprof-find-file file)
+            (should-not (eq eprof--state old))
+            (should (equal (eprof-state-transforms eprof--state)
+                           '((collapse-group "FOO" 5))))
+            (should (equal (eprof-tests--stacks
+                            (eprof--samples eprof--state))
+                           (eprof-tests--stacks
+                            (eprof--samples old))))
+            (should (equal (eprof-profile-timeline
+                            (eprof-state-profile eprof--state))
+                           (eprof-profile-timeline
+                            (eprof-state-profile old))))))
+      (delete-file file)
+      (delete-file folded)
+      (eprof-tests--kill-buffers))))
+
+(defun eprof-tests--firefox-stacks (profile thread)
+  "Return the samples of THREAD of PROFILE, parsed from JSON, as lists of
+function names, outermost first."
+  (let-alist (aref (alist-get 'threads profile) thread)
+    (let ((strings (let-alist profile .shared.stringArray)))
+      (mapcar (lambda (stack)
+                (let ((names '()))
+                  (while stack
+                    (push (aref strings
+                                (aref .funcTable.name
+                                      (aref .frameTable.func
+                                            (aref .stackTable.frame stack))))
+                          names)
+                    (setq stack (aref .stackTable.prefix stack)))
+                  names))
+              .samples.stack))))
+
+(defun eprof-tests--parse-json (json)
+  (let ((json-null nil) (json-false nil) (json-array-type 'vector))
+    (json-read-from-string (decode-coding-string json 'utf-8))))
+
+(ert-deftest eprof-firefox-profile ()
+  "The Firefox Profiler's format has every sample, in order, with its time."
+  (skip-unless (featurep 'let-alist))
+  (let* ((profile (eprof-tests--profile))
+         (state (eprof--make-state profile nil)))
+    (setf (eprof-profile-timeline profile)
+          (vconcat (cl-sort (append (eprof-profile-timeline profile) nil)
+                            #'< :key (lambda (sample) (aref sample 1)))))
+    ;; Two samples of the first thread have the same time.
+    (setf (eprof-profile-wall-times profile)
+          [1000 2000 2000 4000 5000 6000 1500 2500 3500 4500 5500]
+          (eprof-profile-cpu-times profile)
+          [10 30 60 100 150 210 5 6 7 8 9]
+          (eprof-profile-locations profile)
+          (vector '(:file "/no/such/é.lisp" :line 3)
+                  '(:error "none") '(:error "none") '(:error "none")
+                  '(:error "none")))
+    ;; What the views show makes no difference.
+    (setf (eprof-state-filter state) "malloc")
+    (let* ((json (eprof--firefox-json state))
+           (parsed (eprof-tests--parse-json json)))
+      (should-not (multibyte-string-p json))
+      (should (equal (eprof-tests--firefox-stacks parsed 0)
+                     '(("MAIN" "FOO::A" "FOO::B") ("MAIN" "FOO::A" "FOO::B")
+                       ("MAIN" "FOO::A" "BAR::C") ("MAIN" "FOO::A" "BAR::C")
+                       ("MAIN" "FOO::A" "FOO::B")
+                       ("MAIN" "FOO::A" "FOO::B" "FOO::A" "FOO::B"))))
+      (should (equal (nth 2 (eprof-tests--firefox-stacks parsed 1))
+                     '("MAIN" "malloc")))
+      (let* ((strings (let-alist parsed .shared.stringArray))
+             (string (lambda (i) (and i (aref strings i)))))
+        (let-alist (aref (alist-get 'threads parsed) 0)
+          (should (equal .name "main thread"))
+          (should .isMainThread)
+          (should (apply #'< (append .samples.time nil)))
+          (should (= (aref .samples.time 5) 6))
+          (should (equal .samples.threadCPUDelta [nil 20 30 40 50 60]))
+          (should (equal (mapcar string .resourceTable.name)
+                         '("CL-USER" "FOO" "BAR")))
+          (should (equal .funcTable.resource [0 1 1 2]))
+          (should (equal (mapcar string .funcTable.fileName)
+                         '("/no/such/é.lisp" nil nil nil))))
+        (let-alist (aref (alist-get 'threads parsed) 1)
+          ;; Foreign functions have no package.
+          (should (equal .funcTable.resource [0 1 -1]))
+          (should (equal .frameTable.category [0 0 1])))))))
+
+(ert-deftest eprof-firefox-untimed ()
+  "Without sample times, samples are exported at regular intervals."
+  (skip-unless (featurep 'let-alist))
+  (let* ((profile (eprof-tests--profile))
+         (state (eprof--make-state profile nil)))
+    (setf (eprof-profile-timeline profile) nil)
+    (let ((parsed (eprof-tests--parse-json
+                   (eprof--firefox-json state))))
+      (let-alist (aref (alist-get 'threads parsed) 0)
+        (should (= .samples.length 6))
+        (should (= (aref .samples.time 1) 10))
+        (should-not .samples.threadCPUDelta)))))
+
+(ert-deftest eprof-firefox-server ()
+  "The profile is served only at its own URL, to the profiler's pages."
+  (let ((eprof--firefox-server nil)
+        (eprof-firefox-profiler-url "https://example.org/profiler/"))
+    (unwind-protect
+        (let* ((url (eprof--firefox-serve "{\"a\":1}"))
+               (path (and (string-match "\\`http://127\\.0\\.0\\.1:[0-9]+\\(/.+\\)" url)
+                          (match-string 1 url)))
+               (port (process-contact eprof--firefox-server :service)))
+          (cl-flet ((request (&rest chunks)
+                      (let* ((reply "")
+                             (client (make-network-process
+                                      :name "eprof-test" :coding 'binary
+                                      :host "127.0.0.1" :service port
+                                      :sentinel #'ignore
+                                      :filter (lambda (_ chunk)
+                                                (setq reply
+                                                      (concat reply chunk))))))
+                        (dolist (chunk chunks)
+                          (process-send-string client chunk)
+                          (accept-process-output nil 0.05))
+                        (with-timeout (5)
+                          (while (process-live-p client)
+                            (accept-process-output nil 0.05)))
+                        reply)))
+            ;; Requests may come in pieces, and more than once.
+            (dotimes (_ 2)
+              (let ((reply (request (format "GET %s HT" path)
+                                    "TP/1.1\r\nHost: x\r\n\r\n")))
+                (should (string-prefix-p "HTTP/1.1 200 " reply))
+                (should (string-match-p
+                         "^Access-Control-Allow-Origin: https://example.org\r$"
+                         reply))
+                (should (string-suffix-p "\r\n\r\n{\"a\":1}" reply))))
+            (let ((reply (request "GET / HTTP/1.1\r\n\r\n")))
+              (should (string-prefix-p "HTTP/1.1 404 " reply))
+              (should-not (string-match-p "{" reply)))))
+      (when eprof--firefox-server
+        (delete-process eprof--firefox-server)))))
+
+(ert-deftest eprof-menus ()
+  "The transient menus can be defined."
+  (when (require 'transient nil t)
+    (eprof--define-menus)
+    (should (commandp 'eprof--menu))
+    (should (commandp 'eprof--transform-menu))))
+
+(ert-deftest eprof-tree-shift ()
+  "A shifted tree drops the indentation of the levels shifted, and marks
+the lines of shallower nodes."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (buffer (get-buffer-create " *eprof-test*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (eprof-tree-mode)
+          (setq eprof--view 'tree)
+          (eprof--tree-refresh)
+          (should (string-match-p "  ▾ MAIN\n +[0-9].*    ▾ FOO::A\n"
+                                  (buffer-string)))
+          (setq eprof--tree-shift 1)
+          (eprof--tree-render)
+          (should (string-match-p "shifted 1 levels" (eprof--header-line)))
+          (should (string-match-p "  ‹▾ MAIN\n +[0-9].*  ▾ FOO::A\n"
+                                  (buffer-string))))
+      (kill-buffer buffer))))
+
+(ert-deftest eprof-flame-graph ()
+  "The flame graph and stack chart are drawn with lib/eprof-flamegraph.el,
+and map their frames back to the profile's functions."
+  (if (not (eprof--flamegraph-available-p))
+      (should (< emacs-major-version 30))
+    (let ((eprof--state (eprof-tests--timed-state)))
+      (dolist (view '(flamegraph stack-chart))
+        (let ((buffer (eprof-tests--graph-buffer view)))
+          (unwind-protect
+              (with-current-buffer buffer
+                (eprof--flamegraph-refresh)
+                (should (derived-mode-p 'eprof-flamegraph-mode))
+                (should eprof-graph-mode)
+                (should (eq eprof--view view))
+                (should (equal (plist-get (eprof--context) :function)
+                               0))
+                (should (string-match-p "FOO::A" (buffer-string)))
+                ;; The keys of the other views win over the flame graph's.
+                (should (eq (key-binding "f") 'eprof-focus-function))
+                (should (eq (key-binding "d") 'eprof-drop-function))
+                (should (eq (key-binding "r") 'eprof-collapse-recursion))
+                (should (eq (key-binding "v") 'eprof-view-source))
+                (should (eq (key-binding "=") 'eprof-describe-function))
+                (should (eq (key-binding "]") 'eprof-flamegraph-forward)))
+            (kill-buffer buffer)))))))
+
+(ert-deftest eprof-tree-view ()
+  "The call tree view expands the heaviest path and follows transforms."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (buffer (get-buffer-create " *eprof-test*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (eprof-tree-mode)
+          (setq eprof--view 'tree)
+          (eprof--tree-refresh)
+          (should (equal (eprof-node-func
+                          (get-text-property (point) 'eprof-node))
+                         2))
+          (should (string-match-p "^ +1   9\\.1% +1 +FOO::B$"
+                                  (buffer-string)))
+          (eprof-merge-function)
+          (should (equal (eprof-state-transforms eprof--state)
+                         '((merge-function 2))))
+          (should-not (string-match-p "FOO::B" (buffer-string)))
+          (eprof-pop-transform)
+          (should (string-match-p "FOO::B" (buffer-string)))
+          (eprof-tree-toggle-inverted)
+          (should (string-match-p "^ +8 +72\\.7% +8  ▾ FOO::B$"
+                                  (buffer-string))))
+      (kill-buffer buffer))))
+
+(ert-deftest eprof-tree-cycle-global ()
+  "S-TAB cycles the tree: collapsed, hot paths, all, and back."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (buffer (get-buffer-create " *eprof-test*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (eprof-tree-mode)
+          (setq eprof--view 'tree)
+          (eprof--tree-refresh)
+          (cl-flet ((cycle ()
+                      (let ((this-command 'eprof-tree-cycle-global))
+                        (eprof-tree-cycle-global)
+                        (setq last-command this-command)))
+                    (lines () (count-lines (point-min) (point-max))))
+            ;; Point is at the end of the heaviest path, MAIN A B A B.
+            (should (equal (eprof--tree-key-at-point) '(2 1 2 1 0)))
+            (setq last-command nil)
+            (cycle)
+            (should (equal eprof--tree-cycle 'collapsed))
+            (should (= (lines) 1))
+            (should (equal (eprof--tree-key-at-point) '(0)))
+            (cycle)
+            (should (equal eprof--tree-cycle 'hot))
+            (cycle)
+            (should (equal eprof--tree-cycle 'all))
+            ;; MAIN A B A B is the deepest node.
+            (should (gethash '(1 2 1 0) eprof--expanded))
+            (should (= (lines) 8))
+            (cycle)
+            (should (equal eprof--tree-cycle 'collapsed))
+            ;; Another command in between starts over.
+            (cycle)
+            (setq last-command 'next-line)
+            (cycle)
+            (should (equal eprof--tree-cycle 'collapsed))))
+      (kill-buffer buffer))))
+
+(ert-deftest eprof-tree-point-after-transform ()
+  "Point and the expanded nodes follow transforms, and undoing them."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (buffer (get-buffer-create " *eprof-test*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (eprof-tree-mode)
+          (setq eprof--view 'tree)
+          (eprof--tree-refresh)
+          ;; MAIN A B A B, the end of the heaviest path.
+          (should (equal (eprof--tree-key-at-point) '(2 1 2 1 0)))
+          ;; Focusing on B goes to the same B, under the new root B.
+          (eprof-focus-function)
+          (should (equal (eprof--tree-key-at-point) '(2 1 2)))
+          ;; Merging B goes to what B became: B A B -> A.
+          (eprof-merge-function)
+          (should (equal (eprof--tree-key-at-point) '(1)))
+          ;; Undoing goes back to where point was before each step.
+          (eprof-pop-transform)
+          (should (equal (eprof--tree-key-at-point) '(2 1 2)))
+          (eprof-pop-transform)
+          (should (equal (eprof--tree-key-at-point) '(2 1 2 1 0)))
+          ;; Dropping A goes to its nearest caller left, MAIN.
+          (eprof--tree-goto-key '(1 2 1 0))
+          (eprof-drop-function)
+          (should (equal (eprof--tree-key-at-point) '(0)))
+          (eprof-pop-transform)
+          (should (equal (eprof--tree-key-at-point) '(1 2 1 0)))
+          ;; Merging the call node MAIN A keeps the expanded MAIN A C
+          ;; as MAIN C, and point on MAIN A B as MAIN B.
+          (eprof--tree-goto-key '(1 0))
+          (eprof-tree-expand-all)
+          (eprof--tree-goto-key '(2 1 0))
+          (eprof--tree-goto-key '(1 0))
+          (eprof-merge-call-node)
+          (should (equal (eprof--tree-key-at-point) '(0)))
+          (should (gethash '(2 0) eprof--expanded))
+          (should (gethash '(1 2 0) eprof--expanded)))
+      (kill-buffer buffer))))
+
+(ert-deftest eprof-describe-callers-callees ()
+  "The description's \"Callers and callees\" quits it and shows them,
+from the profile view the description came from."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (let* ((main (eprof--show 'tree state))
+                   (origin (get-buffer-window main)))
+              (select-window origin)
+              (delete-other-windows)
+              (with-current-buffer main
+                (eprof-describe-function 1))
+              (let ((help (get-buffer-window (help-buffer))))
+                (should help)
+                (select-window help)
+                (with-current-buffer (help-buffer)
+                  (goto-char (point-min))
+                  (search-forward "Callers and callees")
+                  (push-button (1- (point))))
+                (should-not (get-buffer-window (help-buffer)))
+                (should (eq (selected-window) origin))
+                (should (eq (window-buffer origin) main))
+                (should (eq (buffer-local-value 'eprof--view main)
+                            'table))
+                (should (get-buffer-window
+                         (eprof--buffer-name state 'callers)))
+                (should (eql (eprof-state-selected state) 1)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-column-titles ()
+  "The column titles are in the header line, as wide as the profile needs."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil)))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'tree state)
+            ;; 11 samples: the columns fit "Total".
+            (should (= (eprof--count-width) 5))
+            (let ((header (substring-no-properties (eprof--header-line))))
+              (should (string-match-p
+                       "\\` Total      %%  Self  Call tree · CPU · all threads"
+                       header)))
+            ;; Each line starts with its node, under the titles.
+            (goto-char (point-min))
+            (should (looking-at "   11 100\\.0%     0  ▾ MAIN$"))
+            (eprof--show 'table state)
+            (let ((header (eprof--header-line)))
+              (should (string-match-p "\\`  Self      %% Total      %%  Function list"
+                                      (substring-no-properties header)))
+              (should (eq (get-text-property (string-match "Total" header)
+                                             'eprof-sort header)
+                          'total))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-downcase-names ()
+  "Names are downcased on request, but not |symbols|, C names or strings,
+unless these are all in upper case."
+  (should (equal (eprof--downcase-name
+                  "(LAMBDA (X) :IN \"/Tmp/Foo.LISP\")")
+                 "(lambda (x) :in \"/Tmp/Foo.LISP\")"))
+  (should (equal (eprof--downcase-name "(FLET |Body| :IN FOO::BAR)")
+                 "(flet |Body| :in foo::bar)"))
+  (should (equal (eprof--downcase-name "(FLET |BODY| :IN FOO::BAR)")
+                 "(flet |BODY| :in foo::bar)"))
+  (should (equal (eprof--downcase-name
+                  "(FLET \"WITHOUT-INTERRUPTS-BODY-\" :IN SB-THREAD::RUN)")
+                 "(flet \"without-interrupts-body-\" :in sb-thread::run)"))
+  (let ((profile (eprof-tests--profile)))
+    (let ((eprof-downcase-names nil))
+      (should (equal (eprof--display-name profile 1) "FOO::A")))
+    (let ((eprof-downcase-names t))
+      (should (equal (eprof--display-name profile 1) "foo::a"))
+      (should (equal (eprof--display-name profile 4) "malloc"))
+      (should (equal (eprof--function-name profile 1) "FOO::A")))))
+
+(ert-deftest eprof-display-options ()
+  "Downcased names, stripes and line highlighting in the call tree."
+  (let ((eprof--state (eprof--make-state
+                             (eprof-tests--profile) nil))
+        (eprof-downcase-names t)
+        (eprof-stripes t)
+        (eprof-highlight-line t)
+        (buffer (get-buffer-create " *eprof-test*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (eprof-tree-mode)
+          (setq eprof--view 'tree)
+          (eprof--tree-refresh)
+          (should hl-line-mode)
+          (let ((case-fold-search nil))
+            (should (string-match-p "foo::b" (buffer-string)))
+            (should-not (string-match-p "FOO::B" (buffer-string))))
+          ;; Point is still on function 2, whatever its displayed name.
+          (should (equal (eprof-node-func
+                          (get-text-property (point) 'eprof-node))
+                         2))
+          ;; Every other line has a background.
+          (let ((backgrounds
+                 (cl-loop for line from 1 to 4
+                          collect (save-excursion
+                                    (goto-char (point-min))
+                                    (forward-line (1- line))
+                                    (let ((face (get-text-property
+                                                 (point) 'face)))
+                                      (and (consp face)
+                                           (cl-some (lambda (f)
+                                                      (and (consp f)
+                                                           (plist-get
+                                                            f :background)))
+                                                    (if (keywordp (car face))
+                                                        (list face)
+                                                      face))))))))
+            (should-not (nth 0 backgrounds))
+            (should (nth 1 backgrounds))
+            (should-not (nth 2 backgrounds))
+            (should (nth 3 backgrounds)))
+          (let ((eprof-highlight-line nil)
+                (eprof-stripes nil))
+            (eprof--tree-refresh)
+            (should-not hl-line-mode)))
+      (kill-buffer buffer))))
+
+(ert-deftest eprof-flame-graph-orientation ()
+  "The flame graph can be drawn bottom-up, with downcased names."
+  (when (eprof--flamegraph-available-p)
+    (let ((eprof--state (eprof--make-state
+                               (eprof-tests--profile) nil))
+          (eprof-downcase-names t)
+          (buffer (eprof-tests--graph-buffer 'flamegraph)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((eprof-flame-graph-orientation 'top-down))
+              (eprof--flamegraph-refresh)
+              (should (eq eprof-flamegraph-orientation 'top-down)))
+            (let ((eprof-flame-graph-orientation 'bottom-up))
+              (eprof--flamegraph-refresh)
+              (should (eq eprof-flamegraph-orientation 'bottom-up)))
+            (should (string-match-p "foo::a" (buffer-string)))
+            ;; Frames still map back to functions.
+            (goto-char (point-min))
+            (should (search-forward "foo::a" nil t))
+            (backward-char)
+            (should (equal (plist-get (eprof--context) :function) 1)))
+        (kill-buffer buffer)))))
+
+(ert-deftest eprof-view-from-callers ()
+  "Switching views from the callers' window uses the profile's window,
+and kills the buffers of callers and callees."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (let ((main (eprof--show 'tree state)))
+              (select-window (get-buffer-window main))
+              (delete-other-windows)
+              (with-current-buffer main
+                (eprof-callers-and-callees))
+              (let ((window (get-buffer-window main))
+                    (callers (get-buffer (eprof--buffer-name
+                                          state 'callers))))
+                (should callers)
+                (select-window (get-buffer-window callers))
+                (with-current-buffer callers
+                  (eprof-call-tree))
+                (should (eq (selected-window) window))
+                (should (eq (window-buffer) main))
+                (should (eq (buffer-local-value 'eprof--view main)
+                            'tree))
+                (should-not (buffer-live-p callers))
+                (should-not (get-buffer (eprof--buffer-name
+                                         state 'callees)))
+                (should (one-window-p)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-header-clear ()
+  "The header line has buttons to clear the filter and the search."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil)))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'tree state)
+            (cl-flet ((click (text)
+                        (let* ((header (eprof--header-line))
+                               (pos (string-match (regexp-quote text) header)))
+                          (should pos)
+                          (should (lookup-key
+                                   (get-text-property pos 'local-map header)
+                                   [header-line mouse-1]))
+                          (eprof-breadcrumb-click
+                           (list 'mouse-1
+                                 (list (selected-window) 'header-line
+                                       '(0 . 0) 0 (cons header pos)))))))
+              (should-not (string-match-p "clear" (eprof--header-line)))
+              (eprof-filter "B")
+              (eprof-search "A")
+              (eprof-toggle-hidden-frames)
+              ;; The filter comes first.
+              (click "[clear]")
+              (should-not (eprof-state-filter state))
+              (should (eprof-state-search state))
+              (click "[clear]")
+              (should-not (eprof-state-search state))
+              (click "[show]")
+              (should-not (eprof-state-hide state))
+              ;; Clicking the text asks for another.
+              (eprof-filter "B")
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (_ initial &rest _) (concat initial "2"))))
+                (click "filter:"))
+              (should (equal (eprof-state-filter state) "B2"))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-hide-callers ()
+  "The key that shows a function's callers and callees hides them too."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-show-timeline nil)
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (let ((main (progn (delete-other-windows)
+                             (eprof--show 'table state))))
+            (cl-flet ((press ()
+                        (set-buffer (window-buffer))
+                        (call-interactively (key-binding "S"))
+                        (set-buffer (window-buffer)))
+                      (shown ()
+                        (and (get-buffer (eprof--buffer-name
+                                          state 'callers))
+                             (eprof-state-selected state))))
+              (select-window (get-buffer-window main))
+              (delete-other-windows)
+              (let ((first (eprof--function-at-point)))
+                (press)
+                (should (eql (shown) first))
+                ;; Another function's replace them.
+                (forward-line 1)
+                (let ((second (eprof--function-at-point)))
+                  (should-not (eql first second))
+                  (press)
+                  (should (eql (shown) second))
+                  (press)
+                  (should-not (shown))
+                  (should (one-window-p))
+                  (should (eql (eprof--function-at-point) second))
+                  ;; From the callers too.
+                  (press)
+                  (select-window (get-buffer-window
+                                  (eprof--buffer-name state 'callers)))
+                  (press)
+                  (should-not (shown))
+                  (should (eq (window-buffer) main))
+                  (should (one-window-p))))))
+        (eprof-tests--kill-buffers)))))
+
+;; FOO::A calls FOO::B on 4 of its 9 samples, the last line of its callees.
+(ert-deftest eprof-side-trees-start-at-top ()
+  "The callers and callees of another function start at their first line."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (let* ((main (progn (delete-other-windows)
+                              (eprof--show 'table state)))
+                 (names (eprof-profile-names (eprof-state-profile state)))
+                 (a (gethash "FOO::A" names))
+                 (b (gethash "FOO::B" names)))
+            (select-window (get-buffer-window main))
+            (delete-other-windows)
+            (with-current-buffer main
+              (eprof--show-callers-callees a))
+            (let ((callees (get-buffer (eprof--buffer-name state 'callees))))
+              (with-current-buffer callees
+                (should (= (line-number-at-pos) 1))
+                (goto-char (point-max))
+                (forward-line -1)
+                (set-window-point (get-buffer-window callees) (point)))
+              ;; Refreshing the same function keeps the line...
+              (with-current-buffer main
+                (eprof--show-callers-callees a))
+              (with-current-buffer callees
+                (should (> (line-number-at-pos) 1)))
+              ;; ...and another function's tree starts at its root.
+              (with-current-buffer main
+                (eprof--show-callers-callees b))
+              (dolist (part '(callers callees))
+                (with-current-buffer (eprof--buffer-name state part)
+                  (should (= (line-number-at-pos) 1))
+                  (should (= eprof--tree-shift 0))
+                  (should (= (window-start (get-buffer-window)) (point-min)))
+                  (should (looking-at-p "FOO::B$"))))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-profile-buffers ()
+  "Each profile has one buffer, whose name it keeps across views, and
+loaded profiles get buffers of their own."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (file (make-temp-file "eprof" nil ".sprof"))
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (setf (eprof-state-name state) "test")
+            (let ((main (eprof--show 'tree state)))
+              (should (equal (buffer-name main) "*eprof: test*"))
+              (with-current-buffer main
+                (eprof-export file)
+                (eprof-callers-and-callees))
+              (should (= (length (eprof--buffers state)) 3))
+              (with-current-buffer main
+                (eprof--show 'tree state))
+              (should (equal (eprof--buffers state) (list main)))
+              ;; The tree's point survives other views.
+              (with-current-buffer main
+                (let ((key (eprof--tree-key-at-point)))
+                  (should key)
+                  (eprof--show 'table state)
+                  (should (eq eprof--view 'table))
+                  (eprof--show 'tree state)
+                  (should (equal (eprof--tree-key-at-point) key))))
+              ;; Loading the file twice makes two more profiles.
+              (eprof-find-file file)
+              (eprof-find-file file)
+              (let* ((name (file-name-nondirectory file))
+                     (one (get-buffer (format "*eprof: %s*" name)))
+                     (two (get-buffer (format "*eprof: %s<2>*" name))))
+                (should one)
+                (should two)
+                (should (= (length (eprof--buffers)) 3))
+                ;; Transforms in one profile leave the others alone.
+                (with-current-buffer one
+                  (eprof-drop-function))
+                (should (eprof-state-transforms
+                         (buffer-local-value 'eprof--state one)))
+                (should-not (eprof-state-transforms
+                             (buffer-local-value 'eprof--state two)))
+                (should-not (eprof-state-transforms state)))))
+        (delete-file file)
+        (eprof-tests--kill-buffers)))))
+
+(defun eprof-tests--view-menu ()
+  "Return the menu of views as Emacs shows it: (LABEL ENABLED MARKED)."
+  (let ((items '()))
+    (map-keymap
+     (lambda (_key item)
+       (when (eq (car-safe item) 'menu-item)
+         (let* ((props (nthcdr 3 item))
+                (enable (plist-member props :enable)))
+           (when (nth 2 item)
+             (push (list (nth 1 item)
+                         (and (or (null enable)
+                                  (eval (cadr enable) t))
+                              t)
+                         (and (eval (cdr (plist-get props :button)) t) t))
+                   items)))))
+     (easy-menu-create-menu "Views" (cdr (eprof--view-menu))))
+    (nreverse items)))
+
+(ert-deftest eprof-header-menus ()
+  "The view and thread in the header line open menus when clicked."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil)))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'tree state)
+            (let ((header (eprof--header-line)))
+              (should (eq (get-text-property (string-match "Call tree" header)
+                                             'eprof-crumb header)
+                          'view))
+              (should (eq (get-text-property (string-match "all threads"
+                                                           header)
+                                             'eprof-crumb header)
+                          'thread)))
+            (should (equal (mapcar #'car (eprof-tests--view-menu))
+                           '("Call tree" "Inverted call tree" "Flame graph"
+                             "Function list" "Stack chart" "Marker chart"
+                             "Marker table" "Timeline" "Full frame")))
+            (pcase-dolist (`(,label ,enabled ,marked)
+                           (eprof-tests--view-menu))
+              (should (eq marked (equal label "Call tree")))
+              ;; This profile has no sample times.
+              (should (eq enabled
+                          (pcase label
+                            ("Flame graph"
+                             (eprof--flamegraph-available-p))
+                            ((or "Stack chart" "Timeline") nil)
+                            (_ t)))))
+            ;; The call tree's entries show the keys that do the same.
+            (cl-flet ((keys ()
+                        (cl-loop for item in (cdr (eprof--view-menu))
+                                 repeat 2
+                                 collect (plist-get (cddr (append item nil))
+                                                    :keys))))
+              (should (equal (keys) '("1" "i")))
+              (setf (eprof-state-inverted state) t)
+              (should (equal (keys) '("i" "1")))
+              (let ((eprof--view 'table))
+                (should (equal (keys) '(nil "1"))))
+              (setf (eprof-state-inverted state) nil))
+            (should (equal (mapcar (lambda (item) (aref item 0))
+                                   (cdr (eprof--thread-menu)))
+                           '("All threads" "0: main thread (6 samples)"
+                             "1: worker (5 samples)")))
+            (eprof--set-thread 1)
+            (should (eql (eprof-state-thread state) 1))
+            (eprof--show-tree t)
+            (should (eprof-state-inverted state))
+            (should (string-match-p "Inverted call tree"
+                                    (eprof--header-line))))
+        (eprof-tests--kill-buffers)))))
+
+;;; A profile with the time of each sample, in microseconds:
+;;;
+;;;   busy   main a b at 10, 20, 30 ms, main a c at 40, 50 ms, all CPU
+;;;   idle   main b at 10, 50 ms, with 4 ms of CPU time in between
+
+(defun eprof-tests--timed-state ()
+  (let ((state (eprof--make-state
+                (eprof-parse-profile
+                 '(:mode :cpu
+                   :interval 0.01
+                   :threads ("idle" "busy")
+                   :functions (("MAIN" "CL-USER" :lisp)
+                               ("FOO::A" "FOO" :lisp)
+                               ("FOO::B" "FOO" :lisp)
+                               ("BAR::C" "BAR" :lisp))
+                   :stacks ((0 nil) (1 0) (2 1) (3 1) (2 0))
+                   :samples ((4 0 2) (2 1 3) (3 1 2))
+                   :timeline ((4 0 2) (2 1 3) (3 1 2))
+                   :wall-times (10000 50000 10000 20000 30000 40000 50000)
+                   :cpu-times (70000 74000 10000 20000 30000 40000 50000)))
+                nil)))
+    (setf (eprof-state-name state) "timed")
+    state))
+
+(ert-deftest eprof-time-range ()
+  "The views show only the samples taken in the time range selected."
+  (let* ((state (eprof-tests--timed-state))
+         (profile (eprof-state-profile state))
+         (eprof--state state))
+    (cl-flet ((stacks ()
+                (eprof-tests--stacks (eprof--samples state)))
+              (forget ()
+                (setf (eprof-state-samples state) :none
+                      (eprof-state-chart state) :none)))
+      (should (equal (eprof--full-range profile) '(10000 . 50001)))
+      (should (equal (stacks) '(((0 1 2) . 3) ((0 1 3) . 2) ((0 2) . 2))))
+      ;; A sample stands for the time that led to it.
+      (eprof--set-ranges '((20000 . 50000)))
+      (should (equal (stacks) '(((0 1 2) . 1) ((0 1 3) . 2) ((0 2) . 1))))
+      (should (equal (eprof--chart-samples state)
+                     '(([0 1 2] 20000 30000 30000)
+                       ([0 1 3] 30000 40000 40000)
+                       ([0 1 3] 40000 50000 50000))))
+      ;; The selection takes over from the zoomed range...
+      (setf (eprof-state-preview state) '(40000 . 45000))
+      (forget)
+      (should (equal (stacks) '(((0 1 3) . 1) ((0 2) . 1))))
+      ;; Between two samples there is still one, and only the thread that
+      ;; was running has it.
+      (setf (eprof-state-preview state) '(22000 . 23000))
+      (forget)
+      (should (equal (stacks) '(((0 1 2) . 1))))
+      ;; ...and is undone first.
+      (should (eprof--pop-range))
+      (should (equal (eprof-state-ranges state) '((20000 . 50000))))
+      (should (equal (stacks) '(((0 1 2) . 1) ((0 1 3) . 2) ((0 2) . 1))))
+      (should (eprof--pop-range))
+      (should-not (eprof--pop-range))
+      (should (equal (stacks) '(((0 1 2) . 3) ((0 1 3) . 2) ((0 2) . 2))))
+      (should (equal (eprof--range-label profile '(20000 . 50000))
+                     "10–40 ms"))
+      (should (equal (eprof--format-time 1250000 50000) "1.25 s")))))
+
+(ert-deftest eprof-cpu-usage ()
+  "CPU time is spread over the time between a thread's samples."
+  (let ((usage (eprof--cpu-usage
+                (eprof-state-profile (eprof-tests--timed-state))
+                '(10000 . 50000) 4)))
+    (cl-flet ((percent (thread)
+                (mapcar (lambda (share) (round (* 100 share)))
+                        (aref usage thread))))
+      ;; The idle thread waited, and then used its 4 ms.
+      (should (equal (percent 0) '(0 0 0 40)))
+      (should (equal (percent 1) '(100 100 100 100))))))
+
+(ert-deftest eprof-timeline-strip ()
+  "The strip selects threads and time ranges for the view under it."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline t)
+        (eprof-use-flamegraph nil)
+        (file (make-temp-file "eprof" nil ".sprof")))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (let* ((main (eprof--show 'tree state))
+                   (strip (get-buffer (eprof--buffer-name state
+                                                                'timeline))))
+              (should strip)
+              (should (get-buffer-window strip))
+              (should (eq (current-buffer) main))
+              ;; It toggles.
+              (let ((height (window-total-height)))
+                (eprof-timeline)
+                (should-not (buffer-live-p strip))
+                ;; The view gets the space back.
+                (should (> (window-total-height) height)))
+              (eprof-timeline)
+              (setq strip (window-buffer))
+              (set-buffer strip)
+              (should (eq eprof--view 'timeline))
+              ;; The thread with the most samples comes first.
+              (goto-char (point-min))
+              (forward-line 1)
+              (should (looking-at-p "busy +▇+$"))
+              (forward-line 1)
+              (should (looking-at-p "idle +[▁-▇]+$"))
+              (goto-char (point-min))
+              (eprof--strip-post-command)
+              (should (equal (line-number-at-pos) 2))
+              (should (equal (eprof--strip-slice-at-point) 0))
+              ;; Select a thread, and then all of them again.
+              (eprof-timeline-select-thread)
+              (should (eql (eprof-state-thread state) 1))
+              (eprof-timeline-select-thread)
+              (should-not (eprof-state-thread state))
+              ;; Select the first half with the keyboard.
+              (eprof-timeline-mark)
+              (forward-char (1- (/ eprof--strip-columns 2)))
+              (eprof--strip-post-command)
+              (should (eprof-state-preview state))
+              (should (= (length eprof--strip-overlays) 2))
+              (eprof--strip-update-views strip)
+              (should (= (eprof--samples-total
+                          (eprof--samples state))
+                         2))
+              (eprof-timeline-zoom)
+              (should-not (eprof-state-preview state))
+              (should (= (length (eprof-state-ranges state)) 1))
+              (with-current-buffer main
+                (should (= (eprof-node-total eprof--root) 2))
+                (should (string-match-p "all threads · only 0[.0]*–[0-9.]+ ms"
+                                        (eprof--header-line)))
+                ;; The range is exported and loaded.
+                (eprof-export file))
+              (should (equal
+                       (eprof-state-ranges state)
+                       (plist-get (plist-get (with-temp-buffer
+                                               (insert-file-contents file)
+                                               (read (current-buffer)))
+                                             :view)
+                                  :ranges)))
+              ;; With no transforms left, Backspace undoes the range.
+              (with-current-buffer main
+                (eprof-pop-transform)
+                (should-not (eprof-state-ranges state)))
+              ;; The strip spans the windows of callers and callees too.
+              (eprof--strip-select-view)
+              (eprof--show-callers-callees 1)
+              (let ((edges (window-edges (get-buffer-window strip))))
+                (should (= (nth 0 edges) 0))
+                (should (= (nth 2 edges) (frame-width))))
+              ;; It goes away with the views.
+              (eprof--show 'tree state)
+              (switch-to-buffer "*scratch*")
+              (eprof--strip-check strip)
+              (should-not (buffer-live-p strip))))
+        (delete-file file)
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-timeline-spot ()
+  "The views go to what was running at the timeline's point."
+  (let* ((state (eprof-tests--timed-state))
+         (profile (eprof-state-profile state))
+         (eprof-show-timeline t)
+         (eprof-use-flamegraph nil))
+    (should (equal (nth 1 (eprof--sample-at profile 1 '(28000 . 29000)))
+                   30000))
+    (should-not (eprof--sample-at profile 1 '(90000 . 91000)))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (let* ((main (eprof--show 'tree state))
+                   (strip (get-buffer (eprof--buffer-name state
+                                                                'timeline))))
+              (cl-flet ((spot (line slice)
+                          (with-current-buffer strip
+                            (goto-char (point-min))
+                            (forward-line line)
+                            (move-to-column (+ eprof--strip-label-width
+                                               slice))
+                            (eprof--strip-follow strip)
+                            eprof--strip-spot-label))
+                        (key ()
+                          (with-current-buffer main
+                            (eprof--tree-key-at-point))))
+                (should (equal (spot 1 0) "FOO::B"))
+                (should (equal (key) '(2 1 0)))
+                (let ((end (1- (buffer-local-value 'eprof--strip-columns
+                                                   strip))))
+                  (should (equal (spot 1 end) "BAR::C"))
+                  (should (equal (key) '(3 1 0)))
+                  (should (equal (spot 2 end) "FOO::B"))
+                  (should (equal (key) '(2 0)))
+                  ;; Nothing was filtered.
+                  (should (= (eprof--samples-total
+                              (eprof--samples state))
+                             7))
+                  ;; If one thread is shown, moving does not change it,
+                  ;; but clicking does.
+                  (with-current-buffer main (eprof--set-thread 1))
+                  (should (equal (spot 2 end) "FOO::B (idle is not shown)"))
+                  (should (eql (eprof-state-thread state) 1))
+                  (with-current-buffer strip
+                    (should (string-match-p "busy.*\\[all threads\\]"
+                                            (eprof--strip-header-line)))
+                    (eprof--strip-switch-thread))
+                  (should (eql (eprof-state-thread state) 0))
+                  (with-current-buffer main (eprof--set-thread nil))
+                  ;; The function table goes to the function.
+                  (with-current-buffer main (eprof--show 'table state))
+                  (spot 1 end)
+                  (with-current-buffer main
+                    (should (eql (eprof--function-at-point) 3)))
+                  ;; The stack may be filtered out.
+                  (with-current-buffer main (eprof-filter "FOO::B"))
+                  (should (equal (spot 1 end)
+                                 "not among the samples shown"))))))
+        (eprof-tests--kill-buffers)))))
+
+(defun eprof-tests--chart (node)
+  "Return NODE of a stack chart as (FUNCTION START END CHILDREN...)."
+  (append (list (eprof-node-func node)
+                (eprof-node-start node)
+                (eprof-node-end node))
+          (mapcar #'eprof-tests--chart
+                  (eprof-node-children node))))
+
+(defun eprof-tests--chart-state (mode wall-times cpu-times)
+  "Return the state of a profile of one thread, sampled at WALL-TIMES.
+Its stacks are m a b, m, m a, m a b, m b, m, m a."
+  (eprof--make-state
+   (eprof-parse-profile
+    (list :mode mode :interval 1e-5 :threads '("t")
+          :functions '(("M" nil :lisp) ("A" nil :lisp) ("B" nil :lisp))
+          ;; m, m a, m a b, m b
+          :stacks '((0 nil) (1 0) (2 1) (2 0))
+          :samples '((0 0 2) (1 0 2) (2 0 2) (3 0 1))
+          :timeline '((2 0 1) (0 0 1) (1 0 1) (2 0 1) (3 0 1) (0 0 1)
+                      (1 0 1))
+          :wall-times wall-times
+          :cpu-times cpu-times))
+   nil))
+
+(ert-deftest eprof-stack-chart ()
+  "Calls are placed by time, with gaps where there are no samples."
+  (cl-flet ((chart (state)
+              (eprof-tests--chart
+               (car (eprof--stack-chart-tree
+                     (eprof--chart-samples state)
+                     (eprof--chart-range state))))))
+    ;; No time is lost, and m's own time is where it was: the first
+    ;; sample's time is before the range.
+    (should (equal (chart (eprof-tests--chart-state
+                           :cpu '(10 20 30 40 50 60 70)
+                           '(10 20 30 40 50 60 70)))
+                   '(nil 10 71
+                         (0 10 70
+                            (nil 10 20)
+                            (1 20 40 (nil 20 30) (2 30 40))
+                            (2 40 50)
+                            (nil 50 60)
+                            (1 60 70))
+                         (nil 70 71))))
+    ;; After a wait of 90, with 12 of CPU time, calls are split.
+    (let ((waited '(10 20 30 120 130 140 150)))
+      (should (equal (chart (eprof-tests--chart-state
+                             :cpu waited '(10 20 30 42 52 62 72)))
+                     '(nil 10 151
+                           (0 10 30 (nil 10 20) (1 20 30))
+                           (nil 30 108)
+                           (0 108 150
+                              (1 108 120 (2 108 120))
+                              (2 120 130)
+                              (nil 130 140)
+                              (1 140 150))
+                           (nil 150 151))))
+      ;; It was running, but could not be sampled: no gap.
+      (should (equal (nth 3 (chart (eprof-tests--chart-state
+                                    :cpu waited '(10 20 30 120 130 140 150))))
+                     '(0 10 150
+                         (nil 10 20)
+                         (1 20 120 (nil 20 30) (2 30 120))
+                         (2 120 130)
+                         (nil 130 140)
+                         (1 140 150)))))
+    ;; When sampling by wall-clock time, waits have samples.
+    (should (equal (length (chart (eprof-tests--chart-state
+                                   :time '(10 20 30 120 130 140 150)
+                                   '(10 20 30 42 52 62 72))))
+                   5))
+    ;; A range cuts calls, and samples filtered out leave gaps.
+    (let ((state (eprof-tests--chart-state
+                  :time '(10 20 30 40 50 60 70) '(0 0 0 0 0 0 0))))
+      (setf (eprof-state-ranges state) '((25 . 55))
+            (eprof-state-filter state) "B")
+      (should (equal (chart state)
+                     '(nil 25 55
+                           (nil 25 30)
+                           (0 30 50 (1 30 40 (2 30 40)) (2 40 50))
+                           (nil 50 55))))
+      (setf (eprof-state-filter state) "no such function"
+            (eprof-state-chart state) :none)
+      (should (equal (chart state) '(nil 25 55 (nil 25 55)))))))
+
+(ert-deftest eprof-sample-at ()
+  "A time belongs to the sample that the stack chart draws there."
+  (let* ((state (eprof-tests--chart-state
+                 :cpu '(10 20 30 120 130 140 150) '(10 20 30 42 52 62 72)))
+         (profile (eprof-state-profile state)))
+    (cl-flet ((at (start end)
+                (nth 1 (eprof--sample-at profile 0 (cons start end)))))
+      ;; Not the nearest, which is the one at 20.
+      (should (eql (at 21 23) 30))
+      (should (eql (at 27 29) 30))
+      ;; It was idle from 30 to 108.
+      (should-not (at 31 33))
+      (should-not (at 60 70))
+      (should (eql (at 110 112) 120))
+      ;; The middle was idle, but not all of it.
+      (should (eql (at 26 40) 30))
+      ;; Every time that the chart shows belongs to the sample drawn.
+      (dolist (sample (eprof--chart-samples state))
+        (pcase-let ((`(,_ ,start ,end ,time) sample))
+          (cl-loop for x from start below end
+                   do (should (eql (at x (1+ x)) time))))))))
+
+(ert-deftest eprof-thread-menu-mark ()
+  "The thread menu marks the thread that the view shows."
+  (skip-unless (eprof--flamegraph-available-p))
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil))
+    (cl-flet ((marked ()
+                (cl-loop for (_label . thread) in (eprof--thread-choices)
+                         for item in (cdr (eprof--thread-menu))
+                         when (plist-get (cddr (append item nil)) :selected)
+                         collect thread)))
+      (save-window-excursion
+        (unwind-protect
+            (let ((busiest (eprof--timeline-thread state)))
+              (with-current-buffer (eprof--show 'stack-chart state)
+                (should (equal (marked) (list busiest))))
+              (with-current-buffer (eprof--show 'flamegraph state)
+                (should (equal (marked) '(nil))))
+              (let ((other (if (eql busiest 0) 1 0)))
+                (setf (eprof-state-thread state) other)
+                (with-current-buffer (eprof--show 'stack-chart state)
+                  (should (equal (marked) (list other))))))
+          (eprof-tests--kill-buffers))))))
+
+(ert-deftest eprof-timeline-clear ()
+  "The timeline's spot follows point, but not scrolling, and is cleared."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline t)
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (with-current-buffer (eprof--buffer-name state 'timeline)
+              (cl-flet ((move (command line)
+                          (goto-char (point-min))
+                          (forward-line line)
+                          (move-to-column eprof--strip-label-width)
+                          (let ((this-command command))
+                            (eprof--strip-post-command))
+                          (when eprof--strip-follow-timer
+                            (eprof--strip-follow (current-buffer))))
+                        (header () (eprof--strip-header-line)))
+                (move nil 1)
+                (should-not eprof--strip-spot)
+                (should-not (string-match-p "clear" (header)))
+                (move 'next-line 2)
+                (should (eql (car eprof--strip-spot) 0))
+                (should (overlay-buffer eprof--strip-spot-overlay))
+                (should (string-match-p "\\[clear\\] [0-9]+%% CPU, " (header)))
+                (move 'mwheel-scroll 1)
+                (should (eql (car eprof--strip-spot) 0))
+                (condition-case nil (eprof-timeline-cancel) (quit nil))
+                (should-not eprof--strip-spot)
+                (should-not eprof--strip-spot-overlay)
+                ;; Selecting a range clears it too.
+                (move 'next-line 2)
+                (eprof--set-preview
+                 (eprof--strip-slices-range 0 3))
+                (should-not eprof--strip-spot)
+                (should (string-match-p "selected .*%% CPU" (header)))
+                ;; `l' goes back to the previous range.
+                (eprof-timeline-zoom)
+                (should (eprof-state-ranges state))
+                (call-interactively
+                 (lookup-key eprof-timeline-mode-map "l"))
+                (should-not (eprof-state-ranges state)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-thread-lifetime ()
+  "The timeline tells idle threads from those that did not exist."
+  (cl-flet ((row (mode)
+              ;; Both threads are idle, and the second one exits early.
+              (let ((state (eprof--make-state
+                            (eprof-parse-profile
+                             (list :mode mode :interval 0.01
+                                   :threads '("all" "early")
+                                   :functions '(("F" "FOO" :lisp))
+                                   :stacks '((0 nil))
+                                   :samples '((0 0 100) (0 1 30))
+                                   :timeline '((0 0 100) (0 1 30))
+                                   :wall-times
+                                   (append
+                                    (number-sequence 10000 1000000 10000)
+                                    (number-sequence 10000 300000 10000))
+                                   :cpu-times (make-list 130 0)))
+                            nil)))
+                (with-temp-buffer
+                  (eprof-timeline-mode)
+                  (setq eprof--state state
+                        eprof--view 'timeline)
+                  (eprof--strip-refresh)
+                  (mapcar
+                   (lambda (thread)
+                     (let ((start (+ (text-property-any
+                                      (point-min) (point-max)
+                                      'eprof-thread thread)
+                                     eprof--strip-label-width)))
+                       (cl-loop for i below eprof--strip-columns
+                                count (eq (get-text-property (+ start i) 'face)
+                                          'eprof-timeline-absent))))
+                   '(0 1))))))
+    (cl-destructuring-bind (all early) (row :time)
+      (should (= all 0))
+      ;; The last 70% of about 70 columns.
+      (should (< 45 early 55)))
+    ;; CPU time says nothing of idle threads.
+    (should (equal (row :cpu) '(0 0)))))
+
+(ert-deftest eprof-timeline-other-view ()
+  "`o' goes to the timeline, showing it, and back."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil)
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'table state)
+            (dotimes (_ 2)
+              (call-interactively (key-binding "o"))
+              (should (eq (buffer-local-value 'eprof--view
+                                              (window-buffer))
+                          'timeline))
+              (set-buffer (window-buffer))
+              (call-interactively (key-binding "o"))
+              (set-buffer (window-buffer))
+              (should (eq eprof--view 'table))))
+        (eprof-tests--kill-buffers)))))
+
+(defun eprof-tests--windows ()
+  "Return the names of the buffers shown in the frame, sorted."
+  (sort (mapcar (lambda (window)
+                  (replace-regexp-in-string
+                   "\\*eprof: timed\\(?: · \\)?\\(.*\\)\\*" "<\\1>"
+                   (buffer-name (window-buffer window))))
+                (window-list nil 'no-minibuffer))
+        #'string<))
+
+(ert-deftest eprof-full-frame ()
+  "A profile fills the frame, and gives the windows back."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil)
+        (eprof-full-frame nil)
+        (eprof-use-flamegraph nil)
+        (one (get-buffer-create "a-source"))
+        (two (get-buffer-create "a-repl"))
+        (split-width-threshold nil)
+        (split-height-threshold nil))
+    (cl-flet ((windows () (eprof-tests--windows))
+              (setup ()
+                (delete-other-windows)
+                (switch-to-buffer one)
+                (set-window-buffer (split-window nil nil 'right) two)))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              ;; Toggle it in a view.
+              (setup)
+              (eprof--show 'tree state)
+              (let ((before (windows)))
+                (should (= (length before) 2))
+                (should (member "<>" before))
+                (eprof-toggle-full-frame)
+                (should (equal (windows) '("<>")))
+                (eprof-toggle-full-frame)
+                (should (equal (windows) before))
+                (should (equal (buffer-name) "*eprof: timed*"))
+                ;; Side windows opened meanwhile stay, and so does point.
+                (eprof-toggle-full-frame)
+                (eprof-timeline)
+                (eprof--strip-select-view)
+                (should (equal (windows) '("<>" "<timeline>")))
+                (goto-char (point-max))
+                (let ((point (point)))
+                  (eprof-toggle-full-frame)
+                  (should (= (window-point) point)))
+                (should (member "<>" (windows)))
+                (should (cl-subsetp before (windows) :test #'equal))
+                ;; Those closed meanwhile do not come back.
+                (eprof-toggle-full-frame)
+                (when (get-buffer "*eprof: timed · timeline*")
+                  (eprof-timeline))
+                (should (equal (windows) '("<>")))
+                (eprof-toggle-full-frame)
+                (should (equal (windows) before))
+                ;; Quitting brings back the windows, without the view.
+                (eprof-toggle-full-frame)
+                (eprof-quit)
+                (should (equal (windows) '("a-repl" "a-source"))))
+              ;; Open it that way.
+              (setup)
+              (let ((eprof-full-frame t))
+                (eprof--show 'tree state)
+                (should (equal (windows) '("<>")))
+                (eprof--show 'table state)
+                (eprof-quit)
+                (should (equal (windows) '("a-repl" "a-source")))
+                (should (eq (window-buffer) one))
+                ;; The toggle keeps the profile on screen.
+                (eprof--show 'tree state)
+                (eprof-toggle-full-frame)
+                (should (member "<>" (windows)))
+                (should (= (length (windows)) 2))
+                ;; Leave windows alone if others were opened.
+                (setup)
+                (eprof--show 'tree state)
+                (set-window-buffer (split-window) two)
+                (should-not (eprof--full-frame-p state))
+                (eprof-quit)
+                (should (member "a-repl" (windows)))
+                (should-not (member "<>" (windows))))
+              ;; That layout is not for the next time.
+              (eprof--show 'tree state)
+              (delete-other-windows)
+              (should-not (eprof--full-frame-p state)))
+          (eprof-tests--kill-buffers)
+          (kill-buffer one)
+          (kill-buffer two))))))
+
+(ert-deftest eprof-timeline-chart-thread ()
+  "The timeline marks the single thread that the stack chart shows."
+  (skip-unless (eprof--flamegraph-available-p))
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline t)
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (let ((strip (get-buffer (eprof--buffer-name state
+                                                               'timeline))))
+              (cl-flet ((marked ()
+                          (with-current-buffer strip
+                            (save-excursion
+                              (goto-char (point-min))
+                              (cl-loop while (and (= (forward-line 1) 0)
+                                                  (not (eobp)))
+                                       when (eq (get-text-property (point)
+                                                                   'face)
+                                                'bold)
+                                       collect (get-text-property
+                                                (point)
+                                                'eprof-thread)))))
+                        (select (line)
+                          (with-current-buffer strip
+                            (goto-char (point-min))
+                            (forward-line line)
+                            (eprof-timeline-select-thread))))
+                (should-not (marked))
+                ;; The busiest thread, without selecting it elsewhere.
+                (eprof--show 'stack-chart state)
+                (should (equal (marked) '(1)))
+                (select 1)
+                (should (equal (marked) '(1)))
+                (should-not (eprof-state-thread state))
+                (eprof--show 'tree state)
+                (should-not (marked))
+                ;; Another one; the chart cannot go back to all of them.
+                (eprof--show 'stack-chart state)
+                (select 2)
+                (should (equal (marked) '(0)))
+                (select 2)
+                (should (equal (marked) '(0)))
+                (eprof--show 'tree state)
+                (should (equal (marked) '(0)))
+                (select 2)
+                (should-not (marked)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-chart-view ()
+  "The chart has the timeline's width, and finds the calls of a sample."
+  (skip-unless (eprof--flamegraph-available-p))
+  (let ((state (eprof-tests--chart-state
+                :cpu '(10000 20000 30000 120000 130000 140000 150000)
+                '(10000 20000 30000 40000 50000 60000 70000)))
+        (eprof-show-timeline t))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (with-current-buffer (eprof--show 'stack-chart state)
+              (let* ((strip (get-buffer (eprof--buffer-name
+                                         state 'timeline)))
+                     (margin (buffer-local-value 'eprof--strip-label-width
+                                                 strip))
+                     (calls (profiler-calltree-children
+                             eprof-flamegraph--top)))
+                (should (string-match-p "· 140 ms · " header-line-format))
+                (should (string-match-p "gaps: no samples" header-line-format))
+                (should (equal eprof--chart-layout
+                               (cons margin
+                                     (buffer-local-value
+                                      'eprof--strip-columns strip))))
+                (should (eql (car (window-margins)) margin))
+                (should (equal (mapcar #'profiler-calltree-entry calls)
+                               '("M" nil "M" nil)))
+                (cl-flet ((names (time)
+                            (mapcar #'profiler-calltree-entry
+                                    (eprof--chart-nodes time))))
+                  (should (equal (names 20000) '("M")))
+                  (should (equal (names 120000) '("M" "A" "B")))
+                  (should (eq (car (eprof--chart-nodes 120000))
+                              (nth 2 calls)))
+                  (should (equal (names 150000) '("M" "A"))))
+                ;; Gaps are not frames.
+                (goto-char (point-min))
+                (should (equal (eprof--function-at-point) 0))
+                ;; Without the timeline, it takes the whole window.
+                (eprof--strip-delete state)
+                (should-not eprof--chart-layout)
+                (should-not (car (window-margins)))
+                (setq eprof-show-timeline t)
+                (eprof--show 'stack-chart state)
+                (should (car (window-margins)))
+                (eprof--show 'flamegraph state)
+                (should-not (car (window-margins)))
+                (should (string-match-p "· 7 samples · " header-line-format)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-graph-resize ()
+  "Graphs follow the width of their window, keeping zoom and point."
+  (skip-unless (eprof--flamegraph-available-p))
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (dolist (view '(flamegraph stack-chart))
+              (with-current-buffer (eprof--show view state)
+                (let ((window (get-buffer-window)))
+                  (select-window window)
+                  (delete-other-windows)
+                  (eprof--graph-resized window)
+                  (let* ((main (car (profiler-calltree-children
+                                     eprof-flamegraph--top)))
+                         (node (car (profiler-calltree-children main)))
+                         (text (buffer-string)))
+                    (eprof-flamegraph--goto-root main)
+                    (eprof--graph-show-node (list main node))
+                    (goto-char (cl-find node eprof-flamegraph--frame-positions
+                                        :key (lambda (pos)
+                                               (goto-char pos)
+                                               (eprof-flamegraph-node-at-point))))
+                    (split-window-right)
+                    (eprof--graph-resized window)
+                    (should (eql eprof--graph-width
+                                 (window-body-width window t)))
+                    (should (eq eprof-flamegraph--root main))
+                    (should (eq (eprof-flamegraph-node-at-point) node))
+                    (should (= (window-point window) (point)))
+                    (should (cl-some #'overlay-buffer
+                                     eprof--spot-overlays))
+                    ;; Nothing happens if the width is the same.
+                    (let ((tick (buffer-chars-modified-tick)))
+                      (eprof--graph-resized window)
+                      (should (= tick (buffer-chars-modified-tick))))
+                    (eprof-flamegraph--goto-root nil)
+                    (delete-other-windows)
+                    (eprof--graph-resized window)
+                    (should (equal (buffer-string) text)))))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-function-list ()
+  "The function list shows callers and callees only when asked to."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (with-current-buffer (eprof--show 'tree state)
+              (select-window (get-buffer-window))
+              (delete-other-windows)
+              (eprof--tree-goto-key '(3 1 0))
+              (dotimes (_ 2)
+                (eprof-function-list)
+                (should (eq eprof--view 'table))
+                (should (one-window-p))
+                (should (= (length (eprof--buffers state)) 1))
+                (should-not (eprof-state-selected state))
+                ;; It goes to the function that was at point.
+                (should (eql (eprof--function-at-point) 3))
+                (eprof-table-select)
+                (should (eql (eprof-state-selected state) 3))
+                (should (= (length (window-list)) 3)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-quit ()
+  "Quitting a view also removes the windows that came with it."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil)
+        (eprof-use-flamegraph nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (switch-to-buffer "*scratch*")
+            (let ((main (eprof--show 'tree state)))
+              (select-window (get-buffer-window main))
+              (delete-other-windows)
+              (eprof--show-callers-callees 1)
+              (should (= (length (eprof--buffers state)) 3))
+              ;; From the callers, back to the function list.
+              (select-window (get-buffer-window
+                              (eprof--buffer-name state 'callers)))
+              (eprof-quit)
+              (should (eq (window-buffer) main))
+              (should (eq eprof--view 'table))
+              (should (equal (eprof--buffers state) (list main)))
+              ;; And from there, everything.
+              (eprof-table-select)
+              (eprof-describe-function 1)
+              (select-window (get-buffer-window main))
+              (eprof-quit)
+              (should (equal (eprof--buffers state) (list main)))
+              (should-not (get-buffer "*Help*"))
+              (should-not (get-buffer-window main))
+              (should (one-window-p))
+              ;; The timeline too.
+              (setq eprof-show-timeline t)
+              (eprof--show 'tree state)
+              (select-window (get-buffer-window main))
+              (should (= (length (eprof--buffers state)) 2))
+              (eprof-quit)
+              (should (equal (eprof--buffers state) (list main)))
+              (should-not (get-buffer-window main))))
+        (eprof-tests--kill-buffers)))))
+
+;;; Markers.  Thread 0 runs main for 100 ms, with a sample every 10 ms,
+;;; but for a GC from 32 to 68 ms, which it runs, and which stops thread 1.
+
+(defun eprof-tests--marked-profile (&rest properties)
+  "Return a profile with markers, with PROPERTIES overriding its data."
+  (eprof-parse-profile
+   (append
+    properties
+    '(:mode :time
+      :interval 0.01
+      :threads ("main thread" "worker")
+      :functions (("MAIN" "CL-USER" :lisp) ("WAIT" "CL-USER" :lisp))
+      :stacks ((0 nil) (1 nil))
+      :samples ((0 0 7) (1 1 7))
+      :timeline ((0 0 7) (1 1 7))
+      :wall-times (10000 20000 30000 70000 80000 90000 100000
+                   10000 20000 30000 70000 80000 90000 100000)
+      :cpu-times (10000 20000 30000 70000 80000 90000 100000
+                  0 0 0 0 0 0 0)
+      :records-markers t
+      :markers ((:user 0 "phase" 5000 95000 nil)
+                (:trace 0 "FOO" 12000 28000 nil)
+                (:trace 0 "FOO" 14000 20000 (:non-local-exit t))
+                (:gc 0 "GC" 32000 68000
+                     (:thread "main thread" :generation 1
+                      :usage-before 5000000 :usage-after 2000000))
+                (:trace 1 "BAR" 75000 nil nil))))))
+
+(ert-deftest eprof-gc-pauses ()
+  "GC pauses are left out of samples' time, and not counted twice."
+  (let ((profile (eprof-tests--marked-profile)))
+    (should (equal (eprof--pauses-between profile 0 50000)
+                   '((32000 . 50000))))
+    (should (null (eprof--pauses-between profile 68000 90000)))
+    (should (equal (eprof--running-ranges profile 30000 70000)
+                   '((30000 . 32000) (68000 . 70000))))
+    ;; The sample at 70 ms is there twice, but counts once.
+    (should (equal (mapcar (lambda (sample) (cons (nth 1 sample) (nth 2 sample)))
+                           (eprof--thread-samples-between
+                            profile 0 '(30000 . 80000)))
+                   '((30000 . 32000) (68000 . 70000) (70000 . 80000))))
+    (should (equal (eprof--samples-between profile '(30000 . 80000))
+                   [[[0] 0 2] [[1] 1 2]]))
+    (should (null (eprof--sample-at profile 0 '(40000 . 42000))))
+    (should (equal (nth 1 (eprof--sample-at profile 0 '(68000 . 69000)))
+                   70000))
+    ;; The thread that ran the GC used the CPU for it, and the other didn't.
+    (let ((usage (eprof--cpu-usage profile '(32000 . 68000) 1)))
+      (should (> (aref (aref usage 0) 0) 0.95))
+      (should (= (aref (aref usage 1) 0) 0.0)))
+    (should (equal (eprof--paused-shares profile '(0 . 100000) 4)
+                   [0.0 0.72 0.72 0.0]))
+    (should (string-match-p
+             "GC 36.0 ms (40%)"
+             (eprof--breadcrumbs
+              (eprof--make-state profile nil))))))
+
+(ert-deftest eprof-chart-gc ()
+  "The stack chart has a box for a GC, which ends the calls before it."
+  (let* ((profile (eprof-tests--marked-profile))
+         (root (car (eprof--stack-chart-tree
+                     (eprof--transform-samples
+                      profile
+                      :samples (vconcat
+                                (mapcar (lambda (sample)
+                                          (vector (car sample) 0 (cdr sample)))
+                                        (eprof--thread-samples-between
+                                         profile 0 '(0 . 120000)))))
+                     '(0 . 120000)
+                     (eprof--pauses-between profile 0 120000)))))
+    (should (equal (mapcar (lambda (node)
+                             (list (eprof-node-func node)
+                                   (eprof-node-start node)
+                                   (eprof-node-end node)))
+                           (eprof-node-children root))
+                   '((0 0 32000) (:gc 32000 68000) (0 68000 100000)
+                     (nil 100000 120000))))))
+
+(ert-deftest eprof-marker-rows ()
+  "Markers inside others go in rows below them."
+  (let* ((profile (eprof-tests--marked-profile))
+         (state (eprof--make-state profile nil)))
+    (should (equal (mapcar (lambda (row) (mapcar #'cl-third row))
+                           (eprof--marker-rows
+                            profile (eprof--markers state 0)))
+                   '(("phase") ("FOO" "GC") ("FOO"))))
+    ;; GCs are in every thread.
+    (should (equal (mapcar #'cl-third (eprof--markers state 1))
+                   '("GC" "BAR")))
+    (setf (eprof-state-search state) "ba, ph")
+    (should (equal (mapcar #'cl-third (eprof--markers state))
+                   '("phase" "BAR")))
+    (setf (eprof-state-search state) nil
+          (eprof-state-ranges state) '((0 . 13000)))
+    (should (equal (mapcar #'cl-third (eprof--markers state))
+                   '("phase" "FOO")))
+    (let ((line (eprof--marker-line
+                 profile (eprof--markers state) '(0 . 100000) 50)))
+      (should (= (length line) 50))
+      (should (equal (cl-third (get-text-property 20 'eprof-marker line))
+                     "phase")))))
+
+(ert-deftest eprof-marker-views ()
+  "The marker chart and table show markers, and zoom into them."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile)
+                                        nil))
+        (eprof-show-timeline t)
+        (eprof-downcase-names nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (with-current-buffer (eprof--show 'marker-chart state)
+              (should (derived-mode-p 'eprof-marker-chart-mode))
+              (should (equal (cl-loop for line in (split-string
+                                                   (buffer-string) "\n" t)
+                                      collect (car (split-string line)))
+                             ;; The inner call of FOO has its own line.
+                             '("╷0" "GC" "phase" "FOO" "FOO" "BAR")))
+              (goto-char (point-min))
+              (eprof-next-marker)
+              (should (eq (car (eprof--marker-at-point)) :gc))
+              (eprof-next-marker)
+              (should (equal (nth 2 (eprof--marker-at-point)) "phase"))
+              (eprof-previous-marker)
+              (should (eq (car (eprof--marker-at-point)) :gc))
+              (eprof-marker-zoom)
+              (should (equal (eprof--range state) '(32000 . 68000)))
+              (eprof-marker-zoom-out)
+              (should (null (eprof--range state))))
+            (with-current-buffer (eprof--show 'marker-table state)
+              (should (derived-mode-p 'eprof-marker-table-mode))
+              (should (= (count-lines (point-min) (point-max)) 5))
+              (goto-char (point-min))
+              (should (search-forward "freed 3.0 MB (5.0 MB → 2.0 MB)" nil t))
+              (should (search-forward "still going when profiling stopped"
+                                      nil t))
+              (eprof-marker-cycle-sort)
+              (goto-char (point-min))
+              (should (equal (nth 2 (eprof--marker-at-point)) "phase"))
+              (should (string-match-p "Duration" (eprof--header-line))))
+            ;; And back.
+            (with-current-buffer (eprof--show 'table state)
+              (should (derived-mode-p 'eprof-table-mode))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-no-markers ()
+  "Profiles from a Lisp that records no markers say so, and otherwise work."
+  (dolist (case '((nil "does not record markers")
+                  (t "No markers were recorded")))
+    (let* ((profile (eprof-tests--marked-profile
+                     :markers nil :records-markers (car case)))
+           (state (eprof--make-state profile nil)))
+      (should (null (eprof--pauses-between profile 0 100000)))
+      (should-not (string-match-p "GC" (eprof--breadcrumbs state)))
+      (save-window-excursion
+        (unwind-protect
+            (dolist (view '(marker-chart marker-table))
+              (with-current-buffer (eprof--show view state)
+                (should (string-match-p (cadr case) (buffer-string)))
+                (should-error (eprof-marker-zoom) :type 'user-error)))
+          (eprof-tests--kill-buffers))))))
+
+(ert-deftest eprof-chart-markers ()
+  "Traced calls and marked code are above the stack chart's stacks."
+  (skip-unless (eprof--flamegraph-available-p))
+  (let ((state (eprof--make-state (eprof-tests--marked-profile)
+                                        nil))
+        (eprof-show-timeline nil)
+        (eprof-chart-markers t))
+    (cl-flet ((text ()
+                (let ((overlay eprof--chart-marker-overlay))
+                  (and overlay
+                       (substring-no-properties
+                        (overlay-get overlay 'before-string))))))
+      (save-window-excursion
+        (unwind-protect
+            (with-current-buffer (eprof--show 'stack-chart state)
+              (should (string-match-p "phase" (text)))
+              (should (string-match-p "FOO" (text)))
+              (should-not (string-match-p "GC" (text)))
+              (should-not (string-match-p "BAR" (text)))
+              (goto-char (point-min))
+              (should (string-match-p "GC" (buffer-string)))
+              (eprof-toggle-chart-markers)
+              (should-not (text))
+              (eprof-toggle-chart-markers)
+              (should (text))
+              (dolist (view '(flamegraph marker-chart table))
+                (eprof--show 'stack-chart state)
+                (should (text))
+                (eprof--show view state)
+                (should-not (text))
+                (should-not (cl-some (lambda (overlay)
+                                       (overlay-get overlay 'before-string))
+                                     (overlays-in (point-min) (point-max))))))
+          (set-default 'eprof-chart-markers t)
+          (eprof-tests--kill-buffers))))))
+
+(ert-deftest eprof-export-markers ()
+  "Exports keep markers."
+  (let* ((profile (eprof-tests--marked-profile))
+         (again (eprof-parse-profile
+                 (read (format "%S" (eprof--profile-data profile))))))
+    (should (equal (eprof-profile-markers again)
+                   (eprof-profile-markers profile)))
+    (should (eprof-profile-records-markers again))
+    (should (= (length (eprof--pauses again)) 1))))
+
+(ert-deftest eprof-firefox-markers ()
+  "The Firefox Profiler gets markers, and no stacks during GC."
+  (skip-unless (fboundp 'let-alist))
+  (let* ((state (eprof--make-state (eprof-tests--marked-profile)
+                                         nil))
+         (object (eprof--firefox-profile state))
+         (strings (cdr (assq 'stringArray (cdr (assq 'shared object)))))
+         (threads (cdr (assq 'threads object))))
+    (cl-flet ((names (thread)
+                (let ((markers (cdr (assq 'markers (aref threads thread)))))
+                  (mapcar (lambda (i) (aref strings i))
+                          (cdr (assq 'name markers))))))
+      (should (equal (names 0) '("phase" "FOO" "FOO" "GC")))
+      (should (equal (names 1) '("GC" "BAR"))))
+    (let* ((markers (cdr (assq 'markers (aref threads 1))))
+           (samples (cdr (assq 'samples (aref threads 0)))))
+      (should (equal (cdr (assq 'phase markers)) [1 2]))
+      (should (equal (cdr (assq 'endTime markers)) [68.0 :null]))
+      (should (equal (cdr (assq 'type (aref (cdr (assq 'data markers)) 0)))
+                     "GC"))
+      (should (equal (cdr (assq 'time samples))
+                     [10.0 20.0 30.0 32.0 70.0 80.0 90.0 100.0]))
+      (should (eq (aref (cdr (assq 'stack samples)) 3) :null))
+      ;; The GC's CPU time is in the sample after it.
+      (should (equal (cdr (assq 'threadCPUDelta samples))
+                     [:null 10000 10000 2000 38000 10000 10000 10000])))))
+
+;;; Backends and profiles from elsewhere
+
+(cl-defstruct (eprof-tests--backend (:constructor eprof-tests--make-backend))
+  "A backend that fetches a new copy of the small profile."
+  (fetches 0) (buffers 0))
+
+(cl-defmethod eprof-backend-fetch ((backend eprof-tests--backend) continuation)
+  (cl-incf (eprof-tests--backend-fetches backend))
+  (funcall continuation (eprof-tests--profile)))
+
+(cl-defmethod eprof-backend-setup-buffer ((backend eprof-tests--backend))
+  (cl-incf (eprof-tests--backend-buffers backend)))
+
+(ert-deftest eprof-add-profile ()
+  "Outside the views, view commands show the profile added last, and
+fetch it again from its backend when asked to."
+  (let ((eprof--last-state nil)
+        (backend (eprof-tests--make-backend)))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (should-error (eprof-call-tree) :type 'user-error))
+            (eprof-add-profile (eprof-tests--profile) :name "test"
+                               :backend backend)
+            (with-temp-buffer
+              (eprof-function-list))
+            (let ((buffer (get-buffer "*eprof: test*")))
+              (should buffer)
+              (with-current-buffer buffer
+                (should (eq eprof--view 'table))
+                (should (> (eprof-tests--backend-buffers backend) 0))
+                (let ((old eprof--state))
+                  (eprof-reload)
+                  (should (= (eprof-tests--backend-fetches backend) 1))
+                  ;; The same buffer shows the new profile.
+                  (should-not (eq eprof--state old))
+                  (should (eq (eprof--backend eprof--state) backend))
+                  (should (eq eprof--view 'table))))
+              (with-temp-buffer
+                (eprof-call-tree t))
+              (should (= (eprof-tests--backend-fetches backend) 2))
+              (should (eq (buffer-local-value 'eprof--view buffer) 'tree))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-default-backend ()
+  "Profiles without a backend show the sources saved with them, and
+can't be fetched again or disassembled."
+  (let* ((profile (eprof-tests--profile))
+         (state (eprof--make-state profile nil))
+         (backend (eprof--backend state))
+         (file (make-temp-file "eprof" nil ".el" "(a)\n(b)\n  (c)\n")))
+    (unwind-protect
+        (progn
+          (should (eprof-backend-p backend))
+          (setf (eprof-profile-locations profile)
+                (vector `(:file ,file :line 3 :column 2)
+                        '(:file "/no/such/file" :line 1)
+                        nil nil nil))
+          (should (equal (eprof-backend-file-lines backend profile)
+                         (vector (cons file 3) (cons "/no/such/file" 1)
+                                 nil nil nil)))
+          (save-window-excursion
+            (eprof-backend-show-source backend profile 0)
+            (should (equal (buffer-file-name) file))
+            (should (= (line-number-at-pos) 3))
+            (should (= (current-column) 2))
+            (kill-buffer))
+          (should-error (eprof-backend-show-source backend profile 1)
+                        :type 'user-error)
+          (should-error (eprof-backend-show-source backend profile 2)
+                        :type 'user-error)
+          (should-error (eprof-backend-disassemble backend profile 0)
+                        :type 'user-error)
+          (should-error (eprof--refetch state #'ignore) :type 'user-error)
+          (should (string-match-p "did not record"
+                                  (eprof--no-times-text state "The view"))))
+      (delete-file file))))
+
+(ert-deftest eprof-source-backends ()
+  "Profiles loaded from files get the backend of their source."
+  (let* ((eprof-source-backends
+          (list (cons :test (lambda (_) (eprof-tests--make-backend)))))
+         (profile (eprof-parse-profile
+                   (append '(:source :test)
+                           (eprof--profile-data (eprof-tests--profile))))))
+    (should (eprof-tests--backend-p
+             (eprof--backend (eprof--make-state profile nil))))))
+
+(ert-deftest eprof-load-format-1 ()
+  "Profiles exported by older versions of slime-fancy-sprof still load."
+  (let ((file (make-temp-file "eprof" nil ".sprof")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (prin1 '(:format 1
+                     :mode :cpu :interval 0.01
+                     :threads ("main")
+                     :functions (("MAIN" "CL-USER" :lisp)
+                                 ("SWANK::LOOP" "SWANK" :lisp)
+                                 ("CL-USER (package)" "CL-USER" :package))
+                     :stacks ((0 nil) (1 0))
+                     :samples ((1 0 3))
+                     :implementation "SBCL 2.5.2"
+                     :internal-packages ("SB-IMPL")
+                     :view (:hide-swank t
+                            :transforms ((collapse-package "CL-USER" 2))))
+                   (current-buffer)))
+          (eprof-find-file file)
+          (let ((profile (eprof--profile)))
+            (should (eq (eprof-profile-source profile) :slime))
+            (should (equal (eprof-profile-product profile) "SBCL 2.5.2"))
+            (should (equal (eprof-profile-internal-groups profile)
+                           '("COMMON-LISP" "SB-IMPL")))
+            (should (equal (eprof-profile-group-label profile) "package"))
+            (should (eq (eprof--function-kind profile 2) :group))
+            (should (eprof-state-hide eprof--state))
+            (should (equal (eprof-state-transforms eprof--state)
+                           '((collapse-group "CL-USER" 2))))
+            ;; Swank's frames are hidden.
+            (should (equal (eprof-tests--stacks (eprof--samples eprof--state))
+                           '(((2) . 3))))))
+      (delete-file file)
+      (eprof-tests--kill-buffers))))
+
+(provide 'eprof-tests)
+
+;;; eprof-tests.el ends here

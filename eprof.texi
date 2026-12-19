@@ -1,0 +1,418 @@
+\input texinfo
+@c %**start of header
+@setfilename eprof.info
+@settitle eprof: views of statistical profiles
+@documentencoding UTF-8
+@c %**end of header
+
+@macro kbditem{key, command}
+@item \key\
+@itemx M-x \command\
+@kindex \key\
+@findex \command\
+@c
+@end macro
+
+@macro cmditem{command}
+@item M-x \command\
+@findex \command\
+@c
+@end macro
+
+@copying
+Copyright @copyright{} 2026 Luís Oliveira
+
+This manual is free software, under the same license as eprof: the GNU
+General Public License, version 3 or later.
+@end copying
+
+@dircategory Emacs misc features
+@direntry
+* eprof: (eprof).       Views of statistical profiles.
+@end direntry
+
+@titlepage
+@title eprof
+@subtitle Views of statistical profiles
+@author Luís Oliveira
+@page
+@insertcopying
+@end titlepage
+
+@contents
+
+@node Top
+@top eprof
+
+eprof shows statistical profiles in Emacs, in views modeled on the
+@uref{https://profiler.firefox.com, Firefox Profiler} and
+@uref{https://www.speedscope.app, speedscope}: a call tree, a flame
+graph, a function list with the callers and callees of a function, a
+stack chart, a timeline of each thread's CPU usage, and charts and
+tables of markers, such as garbage collections.  Transforms, filters,
+searches and time ranges apply to every view at once.
+
+@menu
+* Getting profiles::    Where profiles come from.
+* Views::               The views, and their keys.
+* Profile files::       Saving and loading profiles.
+* Writing a backend::   Making profiles for eprof.
+* Index::
+@end menu
+
+@node Getting profiles
+@chapter Getting profiles
+
+eprof does not profile programs: it shows the profiles that profilers
+make.  They come from:
+
+@itemize
+@item
+a Common Lisp, through SLIME's @code{slime-sprof} contrib, which
+fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
+@item
+files saved by eprof.  @xref{Profile files}.
+@end itemize
+
+Flame graphs and stack charts need Emacs 30.1 or later; the other views
+work in Emacs 27.1 and later.
+
+@node Views
+@chapter Views
+
+The views work from every sampled stack.  They share their state: a
+thread selection, transform or filter made in one applies to all of
+them.
+
+@table @kbd
+@cmditem{eprof-find-file}
+Open a profile file, and show its call tree.  @xref{Profile files}.
+
+@cmditem{eprof-call-tree}
+Show the call tree: for each function, the samples with it on the
+stack (@samp{Total}) and the samples where it was running
+(@samp{Self}), nested under its callers.  The heaviest path is
+expanded.  The column titles are in the header line, so that they stay
+in view, followed by the view's name and the transforms.
+
+@cmditem{eprof-flame-graph}
+Show a flame graph.  This needs Emacs 30.1 or later.  Flame graphs
+are drawn by a copy of the @code{flamegraph} package from NonGNU ELPA,
+included with eprof as @file{eprof-flamegraph.el}.
+
+@cmditem{eprof-function-list}
+Show a table of functions, with their self and total samples.
+@kbd{RET} on a function shows its callers above its callees, all its
+calls merged, as flame graphs in Emacs 30.1 or later (see
+@code{eprof-use-flamegraph}) and as trees otherwise.  This
+command removes them again.
+
+@cmditem{eprof-stack-chart}
+Show the stack chart of one thread: a timeline where each box is a
+call, as wide as the time it lasted, under its caller.  It needs
+Emacs 30.1 or later, and samples whose time was recorded, which not
+every profiler records.
+
+@cmditem{eprof-timeline}
+Show or hide the timeline, a strip above the view that shows the CPU
+usage of each thread over time.  It needs samples whose time was
+recorded, as the stack chart does, but works in any version of Emacs;
+see below.
+
+@cmditem{eprof-marker-chart}
+Show the marker chart: a timeline of garbage collections, calls to
+traced functions and code that the program marked, by name; see below.
+
+@cmditem{eprof-marker-table}
+Show the same markers in a table, with their start, duration and
+details, such as how much memory a garbage collection freed.
+
+@cmditem{eprof-firefox-profiler}
+Open the profile in the @uref{https://profiler.firefox.com, Firefox
+Profiler}, in a web browser.  It gets every sample, without the
+transforms and filters of the views.  Groups of functions, such as Lisp
+packages, are shown as libraries, so that it can collapse them.  When
+the profiler did not record the time of the samples, their order there
+is made up.
+
+The browser reads the profile from Emacs, and it stays on your machine
+unless you upload it from there.  The browser may ask whether to let the
+page access the local network or this device: allow it.  Safari does not
+support this.  Set @code{browse-url-browser-function}
+to use a browser other than the default one, and
+@code{eprof-firefox-profiler-url} to use another copy of the
+Firefox Profiler.
+
+@end table
+
+Each profile is shown in one buffer, named after where it came from,
+such as the file it was loaded from (@samp{*eprof: run.eprof*}), which
+keeps its name as it switches views; loading a file again gives it
+another buffer.  Called from outside the views, the commands above show
+the profile shown last.  A function's callers and callees
+have two more buffers, which go away when another view is shown.  In the
+header line, clicking the name of the view or of the thread offers the
+other views or threads.  A filter or search is shown there too: click it
+to change it, or @samp{[clear]} after it to remove it.
+
+The following keys, and those of the transforms below, are the same in
+every view, flame graphs and stack charts included.
+
+@table @kbd
+@kbditem{?, eprof-menu}
+Show a menu of the commands, if the @code{transient} package is
+available (it is part of Emacs 28 and later).
+@item 1, 2, 3, 4
+Switch to the call tree, flame graph, function list or stack chart view.
+@kbditem{5, eprof-timeline}
+Show or hide the timeline.
+@item 6, 7
+Switch to the marker chart or the marker table.
+@kbditem{e, eprof-toggle-chart-markers}
+Show or hide markers above the stack chart.
+@kbditem{o, eprof-other-view}
+Go to the timeline, showing it if needed, or from there back to the view.
+@kbditem{z, eprof-toggle-full-frame}
+Make the profile take up the whole frame, keeping its timeline, callers
+and callees, or bring the other windows back.
+@kbditem{|, eprof-toggle-callers-callees-graphs}
+Show a function's callers and callees as flame graphs or as call
+trees.
+@kbditem{/, eprof-filter}
+Show only the samples whose stack has a function matching a string
+(comma-separated alternatives, case-insensitive).
+@kbditem{s, eprof-search}
+Highlight matching functions: the call tree expands to show them, the
+flame graph greys out other frames and the function table lists only
+them.
+@kbditem{T, eprof-select-thread}
+Show the samples of one thread, or of all of them.
+@kbditem{H, eprof-toggle-hidden-frames}
+Hide or show the frames that the profile can hide, such as those of the
+profiler itself.
+@kbditem{=, eprof-describe-function}
+Describe the function at point: its group, such as its package or
+library, its samples, its main callers and callees.
+@kbditem{S, eprof-callers-and-callees}
+Show the callers and callees of the function at point, or if they are
+shown already, hide them.
+@item M-., v
+@itemx M-x eprof-view-source
+@findex eprof-view-source
+View the function's source, if where the profile came from tells.
+@kbditem{D, eprof-disassemble}
+Disassemble the function, for profiles of programs that are still
+running, such as a Lisp.
+@kbditem{w, eprof-copy-function-name}
+Copy the function's name.
+@kbditem{G, eprof-reload}
+Fetch the profile again, for profiles whose source can do that, such as
+a Lisp.
+@kbditem{E, eprof-export}
+Save the profile to a file.  @xref{Profile files}.
+@kbditem{P, eprof-firefox-profiler}
+Open the profile in the Firefox Profiler; see below.
+@end table
+
+Transforms rewrite the sampled stacks, and pile up, as in the Firefox
+Profiler, whose keys they use.  The header line lists them as
+breadcrumbs: clicking one goes back to it.  When they do not fit, the
+middle ones are replaced by an ellipsis, which offers them in a menu.
+@kbd{x} shows a menu of the transforms.
+
+@table @kbd
+@kbditem{F, eprof-focus-subtree}
+Focus on the call node at point: show only what it calls.
+@kbditem{f, eprof-focus-function}
+Focus on the function at point, merging all its calls.
+@kbditem{m, eprof-merge-function}
+Merge the function into its callers, removing it from every stack.
+@kbditem{M, eprof-merge-call-node}
+Merge just the call node at point into its caller.
+@kbditem{d, eprof-drop-function}
+Drop the samples with the function on their stack.
+@kbditem{c, eprof-collapse-function-subtree}
+Charge whatever the function calls to the function itself.
+@kbditem{r, eprof-collapse-recursion}
+Collapse recursive calls of the function, even through other functions.
+@kbditem{R, eprof-collapse-direct-recursion}
+Collapse direct recursive calls of the function.
+@kbditem{C, eprof-collapse-group}
+Collapse consecutive frames from the function's group, such as its
+package or library, into one.
+@kbditem{DEL, eprof-pop-transform}
+Undo the last transform, or if there is none, the timeline's selection
+or last zoom; with a prefix argument, all of them.
+@kbditem{B, eprof-pop-to-transform}
+Go back to a step of the transforms, chosen in the minibuffer.
+@end table
+
+In the call tree, point and the expanded nodes follow a transform:
+after focusing on a function, point is on the call node it was on,
+under the new root; when a transform removes that node, point goes to
+its nearest caller left.  Undoing a transform puts them back where they
+were.
+
+In flame graphs and stack charts, @kbd{RET} or @kbd{mouse-1} zooms
+into a frame, @kbd{u} or @kbd{^} zooms out, @kbd{t} resets the zoom,
+@kbd{[} (or @kbd{l}) and @kbd{]} go back and forward through zooms,
+@kbd{n} and @kbd{p} move between frames, and @kbd{i} draws the flame
+graph top-down (outermost frame on top, as the Firefox Profiler does) or
+bottom-up (as classic flame graphs do).  They are redrawn when their
+window changes width.
+
+In the call tree, @kbd{TAB} or @kbd{RET} expands or collapses a node,
+@kbd{*} expands its whole subtree, @kbd{S-TAB} cycles the whole tree
+as in Org mode (collapsed to the top-level nodes, then the hot paths:
+every node with a callee that has 1% of the samples or more, then
+expanded all), @kbd{left} and @kbd{right} collapse
+and expand or move to the caller and first callee, @kbd{i} inverts the
+tree, and @kbd{M-n} and @kbd{M-p} move between search matches.  Rather
+than scroll horizontally, which would hide the numbers, a deep tree is
+shifted left as needed to show the function at point; lines of
+shallower nodes then begin with @samp{@guilsinglleft{}}.  In the function table,
+@kbd{RET} selects a function and @kbd{O} changes the sort column.
+
+The stack chart has the same time scale as the timeline, and lines up
+with it when both are shown.  Each sample stands for the time since the
+one before.  But when profiling CPU time, a thread has no samples while
+it waits, and there the chart is blank; profile wall-clock time to see
+instead what it waited for.  It is also blank where a filter leaves
+samples out.
+
+In the timeline, clicking a time of a thread, or moving point to it,
+moves the view below to what the thread was doing then, without
+filtering anything: the call tree expands to that stack, and flame
+graphs highlight it.  The header line tells what was running, and how
+much CPU the thread used; @kbd{C-g} or @samp{[clear]} in the header line
+clears the mark.  The line of a thread is blank when it was idle.
+Profiling wall-clock time samples idle threads too, and so shows what
+they were waiting for, and gives a grey background to the time when a
+thread did not exist.
+
+Dragging with @kbd{mouse-1}, or moving with @kbd{S-@key{left}} and
+@kbd{S-@key{right}} or after @kbd{C-SPC}, selects a time range: the views
+then show only the samples for that time, and their header lines say so.
+As in the stack chart, each sample stands for the time since the one
+before, so even a range between two samples shows what was running.
+@kbd{RET} zooms the timeline into the selection, @kbd{l}, @kbd{u} or
+@kbd{DEL} undoes the selection or goes back to the previous range, and
+@kbd{C-g} cancels the selection; the timeline's header line has buttons
+for these too, and tells the average CPU usage in the selection.
+Clicking a thread's name, or @kbd{SPC}, shows only its samples;
+@samp{[all threads]} in the header line, or @kbd{SPC} again, shows those
+of every thread.  The stack chart shows a single thread, the busiest one if
+none was selected, and the timeline then marks that one.
+
+Samples do not tell when something began, and there are none during
+garbage collection.  For that there are @dfn{markers}, which some
+profilers record, such as newer versions of SBCL's: garbage collections,
+which stop every thread, calls to traced functions, and intervals that
+the program marked.
+
+The marker chart and table show them, for the selected thread and time
+range; @kbd{s} shows only those whose name matches.  @kbd{RET} on one shows
+just the time that it took, in every view, and @kbd{u} goes back.  In the
+chart, @kbd{TAB} and @kbd{S-TAB} move between them, and in the table,
+@kbd{O} changes the sort column.
+
+The stack chart has boxes for garbage collections, and shows the other
+markers above the stacks, as an outline of the program.  The timeline
+gives slices of time spent collecting garbage another background, and
+the header lines tell how much of the time shown that was.  The Firefox
+Profiler gets the markers too.  For profilers that do not record them,
+all this is left out, and whatever ran after a garbage collection seems
+to have taken that long when profiling wall-clock time.
+
+@kbd{q} quits the view, along with its timeline, callers and callees and
+function description; in the callers and callees, it goes back to the
+function list.  If the profile takes up the whole frame, the windows
+from before come back, unless others were opened since.
+
+The views have a @samp{Profile} menu in the menu bar, whose
+@samp{Display} submenu toggles these options:
+
+@table @code
+@item eprof-show-timeline
+Show the timeline above the other views (off by default).  It shows up to
+@code{eprof-timeline-max-threads} threads at once, and scrolls if
+there are more.
+@item eprof-chart-markers
+Show markers above the stack chart (on by default), as @kbd{e} does.
+@item eprof-full-frame
+Make profiles take up the whole frame when they are opened (off by
+default), as @kbd{z} does.
+@item eprof-flame-graph-orientation
+@code{top-down} (the default) or @code{bottom-up}.
+@item eprof-downcase-names
+In profiles of Common Lisp, show the names of functions in lower case,
+except for symbols between bars, and strings that are not all in upper
+case.
+@item eprof-highlight-line
+Highlight the line at point in call trees and the function table (on by
+default), so that the numbers of a deep node are easy to find.
+@item eprof-stripes
+Give every other line of call trees and the function table a different
+background (on by default).  It comes from the face @code{eprof-stripe-face} if
+that has a background, and otherwise from shading the default
+background a little toward the foreground, which suits any theme.
+@end table
+
+
+@node Profile files
+@chapter Profile files
+
+@table @kbd
+@cmditem{eprof-find-file}
+Open a profile saved with @code{eprof-export}, with its transforms and
+filters, and show its call tree.  Its functions' sources are where they
+were when it was saved.
+@kbditem{E, eprof-export}
+Save the profile to a file, after a report of what the views show, as
+comments.  It keeps the source locations of the functions, for viewing
+them after loading the profile.  A file name ending in @file{.folded}
+saves instead the stacks shown, in the folded stacks format of other
+flame graph tools, and one ending in @file{.json} or @file{.json.gz},
+the whole profile in the Firefox Profiler's format.
+@end table
+
+@node Writing a backend
+@chapter Writing a backend
+
+A program that makes profiles gives them to eprof as plists, which
+@code{eprof-parse-profile} documents, and shows them with
+@code{eprof-show}, or makes one the profile that the view commands show
+with @code{eprof-add-profile}.  With a profile comes a @dfn{backend}:
+any object, usually a @code{cl-defstruct}, for which the program defines
+methods of these generic functions, as it can:
+
+@table @code
+@item eprof-backend-fetch
+Fetch the profile again, for @kbd{G}.
+@item eprof-backend-show-source
+Show the source of a function.  By default, the location saved with the
+profile, of the form @code{(:file @var{file} :line @var{line} :column
+@var{column})}.
+@item eprof-backend-disassemble
+Disassemble a function.
+@item eprof-backend-setup-buffer
+Prepare the buffers of the views, as by setting buffer-local variables.
+@item eprof-backend-locations
+Return the source locations of the functions, to save them with the
+profile.
+@item eprof-backend-file-lines
+Return the file and line of each function, for the Firefox Profiler.
+@item eprof-backend-help
+Explain how to record sample times and markers, when a profile lacks
+them.
+@end table
+
+Profiles loaded from files have no backend.  If their plist had a
+@code{:source}, @code{eprof-source-backends} tells how to make one.
+
+@node Index
+@unnumbered Index
+
+@printindex fn
+
+@bye
