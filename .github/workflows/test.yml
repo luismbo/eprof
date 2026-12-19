@@ -23,7 +23,7 @@ jobs:
     # Don't fail because of changes in an Emacs that isn't released.
     continue-on-error: ${{ matrix.emacs == 'master' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: emacs --version
       # Emacs 30 and later have what eprof needs of it.
       - run: >
