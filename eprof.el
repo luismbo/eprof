@@ -2445,6 +2445,10 @@ Lisp, can do this."
   (with-current-buffer (eprof--menu-buffer)
     (bound-and-true-p eprof-graph-mode)))
 
+(defun eprof--menu-marker-p ()
+  (with-current-buffer (eprof--menu-buffer)
+    (derived-mode-p 'eprof-marker-mode)))
+
 (defun eprof--menu-view-p (view)
   "Whether the menu was opened from VIEW."
   (with-current-buffer (eprof--menu-buffer)
@@ -2558,7 +2562,9 @@ PREDICATE is called in the buffer of the view to find the value."
             ("S" "callers and callees" eprof-callers-and-callees)
             ("v" "source" eprof-view-source)
             ("D" "disassemble" eprof-disassemble)
-            ("w" "copy name" eprof-copy-function-name)]]
+            ;; There, `w' copies the marker's description.
+            ("w" "copy name" eprof-copy-function-name
+             :if-not eprof--menu-marker-p)]]
           [["Call tree"
             :if eprof--menu-tree-p
             ("TAB" "expand or collapse" eprof-tree-toggle)
@@ -2578,6 +2584,18 @@ PREDICATE is called in the buffer of the view to find the value."
             ("t" "reset zoom" eprof-flamegraph-zoom-reset)
             ("i" "flip" eprof-flame-graph-toggle-orientation
              :if ,(lambda () (eprof--menu-view-p 'flamegraph)))]
+           ["Marker at point"
+            :if eprof--menu-marker-p
+            ("RET" "zoom into its time" eprof-marker-zoom)
+            ("SPC" "select its time" eprof-marker-select)
+            ("[" "select from its start" eprof-marker-select-from-start)
+            ("}" "select from its end" eprof-marker-select-from-end)
+            ("{" "select up to its start" eprof-marker-select-to-start)
+            ("]" "select up to its end" eprof-marker-select-to-end)
+            ("u" "undo selection or zoom" eprof-marker-zoom-out)
+            ("w" "copy description" eprof-marker-copy-description)
+            ("O" "sort by next column" eprof-marker-cycle-sort
+             :if ,(lambda () (eprof--menu-view-p 'marker-table)))]
            ["Profile"
             ("G" "fetch again" eprof-reload)
             ("L" "load..." eprof-find-file)
@@ -5617,9 +5635,17 @@ the box zoomed into."
     (define-key map (kbd "RET") 'eprof-marker-zoom)
     (define-key map [double-mouse-1] 'eprof-marker-mouse-zoom)
     (define-key map [mouse-2] 'eprof-marker-mouse-zoom)
-    (define-key map "u" 'eprof-marker-zoom-out)
     (define-key map "^" 'eprof-marker-zoom-out)
+    ;; The last one is what messages suggest.
+    (define-key map "u" 'eprof-marker-zoom-out)
     (define-key map "g" 'eprof-marker-redisplay)
+    (define-key map (kbd "SPC") 'eprof-marker-select)
+    (define-key map "[" 'eprof-marker-select-from-start)
+    (define-key map "]" 'eprof-marker-select-to-end)
+    (define-key map "{" 'eprof-marker-select-to-start)
+    (define-key map "}" 'eprof-marker-select-from-end)
+    (define-key map "w" 'eprof-marker-copy-description)
+    (define-key map [mouse-3] 'eprof-marker-context-menu)
     map)
   "Keys shared by the marker chart and the marker table.")
 
@@ -5644,14 +5670,15 @@ the same name that overlap, as when a traced function calls itself, take
 up several lines.  Unlike samples, these times are exact.
 
 \\`RET' on a box shows only the time that it took, in every view, and \\`u'
-or \\`DEL' undoes that.  \\`TAB' moves to the next box.
+or \\`DEL' undoes that.  \\`SPC' selects that time instead, as in the
+timeline, and \\`[' and \\`]' just where the selection starts and ends.
+\\`TAB' moves to the next box.
 
 \\{eprof-marker-chart-mode-map}"
   (add-hook 'window-size-change-functions #'eprof--marker-resized nil t))
 
 (defvar eprof-marker-table-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "SPC") 'eprof-marker-zoom)
     (define-key map "O" 'eprof-marker-cycle-sort)
     (define-key map (kbd "TAB") 'next-line)
     (define-key map [backtab] 'previous-line)
@@ -5663,8 +5690,10 @@ or \\`DEL' undoes that.  \\`TAB' moves to the next box.
 
 These are garbage collections, calls to traced functions, and intervals
 that the program marked.  \\`RET' shows only the time that the
-one at point took, in every view, and \\`u' or \\`DEL' undoes that.  \\`O',
-or clicking a column's title, sorts them.
+one at point took, in every view, and \\`u' or \\`DEL' undoes that.
+\\`SPC' selects that time instead, as in the timeline, and \\`[' and \\`]'
+just where the selection starts and ends.  \\`O', or clicking a column's
+title, sorts them.
 
 \\{eprof-marker-table-mode-map}")
 
@@ -5714,10 +5743,98 @@ or clicking a column's title, sorts them.
   (eprof-marker-zoom))
 
 (defun eprof-marker-zoom-out ()
-  "Undo the last zoom into a time range."
+  "Undo the selection of a time range, or else the last zoom."
   (interactive)
   (unless (eprof--pop-range)
     (user-error "Not zoomed in")))
+
+;; As in the Firefox Profiler's menu of markers.
+
+(defun eprof--marker-select (start end)
+  "Select the time from START to END, as dragging in the timeline does.
+If either is nil, it stays where it is.  What the views were zoomed into
+is the most that can be selected."
+  (let* ((state (eprof--state))
+         (profile (eprof-state-profile state))
+         (zoomed (or (car (eprof-state-ranges state))
+                     (eprof--full-range profile)))
+         (selected (or (eprof-state-preview state) zoomed))
+         (from (max (car zoomed) (or start (car selected))))
+         (to (min (cdr zoomed) (or end (cdr selected)))))
+    ;; An instant takes no time, but something must be selected.
+    (when (and start end (= start end))
+      (setq to (1+ from)))
+    (unless (< from to)
+      (user-error (if start "That is after the end of the selection"
+                    "That is before the start of the selection")))
+    (eprof--strip-cancel-update)
+    (setf (eprof-state-preview state) (cons from to))
+    (eprof--invalidate)
+    (message "Selected %s, %s; %s undoes it"
+             (eprof--format-time (- to from))
+             (eprof--range-label profile (cons from to))
+             (substitute-command-keys "\\[eprof-marker-zoom-out]"))))
+
+(defun eprof-marker-select ()
+  "Select the time that the marker at point took, as in the timeline."
+  (interactive)
+  (let ((marker (eprof--marker-at-point)))
+    (eprof--marker-select (nth 3 marker)
+                          (eprof--marker-end (eprof--profile) marker))))
+
+(defun eprof-marker-select-from-start ()
+  "Start the selection of time where the marker at point starts."
+  (interactive)
+  (eprof--marker-select (nth 3 (eprof--marker-at-point)) nil))
+
+(defun eprof-marker-select-from-end ()
+  "Start the selection of time where the marker at point ends."
+  (interactive)
+  (eprof--marker-select (eprof--marker-end (eprof--profile)
+                                           (eprof--marker-at-point))
+                        nil))
+
+(defun eprof-marker-select-to-start ()
+  "End the selection of time where the marker at point starts."
+  (interactive)
+  (eprof--marker-select nil (nth 3 (eprof--marker-at-point))))
+
+(defun eprof-marker-select-to-end ()
+  "End the selection of time where the marker at point ends."
+  (interactive)
+  (eprof--marker-select nil (eprof--marker-end (eprof--profile)
+                                               (eprof--marker-at-point))))
+
+(defun eprof-marker-copy-description ()
+  "Copy the description of the marker at point to the kill ring."
+  (interactive)
+  (let ((text (substring-no-properties
+               (eprof--marker-text (eprof--profile)
+                                   (eprof--marker-at-point)))))
+    (kill-new text)
+    (message "Copied %s" text)))
+
+(defconst eprof--marker-menu
+  '("Marker"
+    ["Zoom into its time" eprof-marker-zoom]
+    ["Select its time" eprof-marker-select]
+    "--"
+    ["Select from its start" eprof-marker-select-from-start]
+    ["Select from its end" eprof-marker-select-from-end]
+    ["Select up to its start" eprof-marker-select-to-start]
+    ["Select up to its end" eprof-marker-select-to-end]
+    "--"
+    ["Undo selection or zoom" eprof-marker-zoom-out
+     :active (and eprof--state (eprof--range eprof--state))]
+    ["Copy description" eprof-marker-copy-description])
+  "Menu of what to do with the marker at point.")
+
+(defun eprof-marker-context-menu (event)
+  "Show a menu of what to do with the marker clicked on."
+  (interactive "e")
+  (mouse-set-point event)
+  (eprof--marker-at-point)
+  (popup-menu eprof--marker-menu event))
 
 (defun eprof-marker-redisplay ()
   "Redisplay the marker chart or table."
@@ -6004,7 +6121,7 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 (easy-menu-define eprof-view-menu
   (list eprof-view-mode-map eprof-graph-mode-map)
   "Menu of the profile views."
-  '("Profile"
+  `("Profile"
     ["Call tree" eprof-call-tree]
     ["Flame graph" eprof-flame-graph]
     ["Function list" eprof-function-list]
@@ -6086,6 +6203,12 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      ["Reset zoom" eprof-flamegraph-zoom-reset]
      ["Back" eprof-flamegraph-back]
      ["Forward" eprof-flamegraph-forward])
+    (,(car eprof--marker-menu)
+     :visible (derived-mode-p 'eprof-marker-mode)
+     ,@(cdr eprof--marker-menu)
+     "--"
+     ["Sort table by next column" eprof-marker-cycle-sort
+      :active (eq eprof--view 'marker-table)])
     ("Display"
      ["Flame graph bottom-up" eprof-flame-graph-toggle-orientation
       :style toggle

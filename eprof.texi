@@ -387,10 +387,31 @@ which stop every thread, calls to traced functions, and intervals that
 the program marked.
 
 The marker chart and table show them, for the selected thread and time
-range; @kbd{s} shows only those whose name matches.  @kbd{RET} on one shows
-just the time that it took, in every view, and @kbd{u} goes back.  In the
-chart, @kbd{TAB} and @kbd{S-TAB} move between them, and in the table,
-@kbd{O} changes the sort column.
+range; @kbd{s} shows only those whose name matches.  In the chart,
+@kbd{TAB} and @kbd{S-TAB} move between them, and in the table, @kbd{O}
+changes the sort column.  These keys use the marker at point to choose
+the time that every view shows, as does the menu that the right mouse
+button opens:
+
+@table @kbd
+@kbditem{RET, eprof-marker-zoom}
+Zoom into the time that the marker took.
+@kbditem{SPC, eprof-marker-select}
+Select that time, as if with the mouse in the timeline, which still shows
+the rest.
+@item [
+@itemx @}
+Start the selection where the marker starts, or where it ends.  With
+@kbd{[} on a marker and then @kbd{]} on another, the selection goes from
+one to the other.
+@item ]
+@itemx @{
+End the selection where the marker ends, or where it starts.
+@kbditem{u, eprof-marker-zoom-out}
+Undo the selection, or else the last zoom.
+@kbditem{w, eprof-marker-copy-description}
+Copy the marker's description.
+@end table
 
 The stack chart has boxes for garbage collections, and shows the other
 markers above the stacks, as an outline of the program.  The timeline

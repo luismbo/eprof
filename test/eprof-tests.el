@@ -2039,6 +2039,87 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
               (should (derived-mode-p 'eprof-table-mode))))
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-marker-selection ()
+  "Markers can tell where the selected time starts and ends."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (eprof-show-timeline t)
+        (kill-ring nil))
+    (save-window-excursion
+      (unwind-protect
+          (dolist (view '(marker-chart marker-table))
+            (delete-other-windows)
+            (setf (eprof-state-thread state) 0
+                  (eprof-state-ranges state) nil
+                  (eprof-state-preview state) nil)
+            (with-current-buffer (eprof--show view state)
+              (cl-flet ((go (kind start)
+                          (goto-char (point-min))
+                          (while (let ((m (get-text-property
+                                           (point) 'eprof-marker)))
+                                   (not (and (eq (nth 0 m) kind)
+                                             (eql (nth 3 m) start))))
+                            (forward-char)))
+                        (selected () (eprof-state-preview state)))
+                (go :trace 12000)
+                (eprof-marker-select)
+                (should (equal (selected) '(12000 . 28000)))
+                (should-not (eprof-state-ranges state))
+                ;; Point stays on the marker, and the timeline follows.
+                (should (eql (nth 3 (eprof--marker-at-point)) 12000))
+                (should (= (eprof-node-total
+                            (with-current-buffer (eprof--show 'tree state)
+                              (prog1 eprof--root
+                                (eprof--show view state))))
+                           2))
+                (eprof-marker-zoom-out)
+                (should-not (selected))
+                ;; From one marker to another.
+                (go :trace 14000)
+                (eprof-marker-select-from-start)
+                (should (equal (selected) '(14000 . 100001)))
+                (go :gc 32000)
+                (eprof-marker-select-to-end)
+                (should (equal (selected) '(14000 . 68000)))
+                (eprof-marker-select-to-start)
+                (should (equal (selected) '(14000 . 32000)))
+                ;; Nothing would be left.
+                (go :trace 14000)
+                (should-error (eprof-marker-select-to-start)
+                              :type 'user-error)
+                (should (equal (selected) '(14000 . 32000)))
+                (eprof-marker-select-from-end)
+                (should (equal (selected) '(20000 . 32000)))
+                ;; The zoom limits it.
+                (go :trace 12000)
+                (eprof-marker-zoom)
+                (should (equal (eprof-state-ranges state) '((12000 . 28000))))
+                (should-not (selected))
+                (go :user 5000)
+                (eprof-marker-select)
+                (should (equal (selected) '(12000 . 28000)))
+                (eprof-marker-zoom-out)
+                (eprof-marker-zoom-out)
+                (should-not (eprof--range state))
+                (go :gc 32000)
+                (eprof-marker-copy-description)
+                (should (string-match-p "\\`GC: 36.* freed 3.0 MB"
+                                        (car kill-ring))))))
+        (eprof-tests--kill-buffers)))
+    ;; Instants take no time.
+    (let ((state (eprof--make-state
+                  (eprof-tests--marked-profile
+                   :markers '((:user 0 "now" 20000 20000 nil)))
+                  nil)))
+      (unwind-protect
+          (save-window-excursion
+            (with-current-buffer (eprof--show 'marker-table state)
+              (goto-char (point-min))
+              (while (not (get-text-property (point) 'eprof-marker))
+                (forward-char))
+              (eprof-marker-select)
+              (should (equal (eprof-state-preview state) '(20000 . 20001)))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-no-markers ()
   "Profiles from a Lisp that records no markers say so, and otherwise work."
   (dolist (case '((nil "does not record markers")
