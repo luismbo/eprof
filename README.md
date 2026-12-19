@@ -19,6 +19,7 @@ eprof does not profile programs: it shows the profiles that profilers
 make.  For now, they come from:
 
 - Emacs's native profiler;
+- Firefox, samply and others, from files saved by the Firefox Profiler;
 - Linux's `perf`, from the output of `perf script`;
 - files of folded stacks, which `flamegraph.pl` and similar tools read,
   and many profilers write;
@@ -38,8 +39,8 @@ its profile.
 
 After `M-x profiler-start` and `M-x profiler-stop`, `M-x
 eprof-profiler-report` shows a profile of Emacs.  `M-x eprof-find-file`
-opens a profile saved with `eprof-export` or by Emacs's profiler, the
-output of `perf script`, or a file of folded stacks.  In the
+opens a profile saved with `eprof-export` or by Emacs's profiler or the
+Firefox Profiler, the output of `perf script`, or a file of folded stacks.  In the
 views, `?` shows a menu of the commands, and `1` to `7` switch views.
 The manual, `eprof.texi`, describes them all.
 

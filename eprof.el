@@ -308,8 +308,8 @@ is a list of (KIND THREAD NAME START END DATA): KIND is `:gc', `:trace'
 or `:user', THREAD indexes :threads, or is nil for a GC in a thread
 without samples, START and END are times in microseconds since
 profiling started, as in :wall-times, with END nil if the marker was
-unfinished, and DATA is a plist.  The other keys are as in
-`eprof-profile'."
+unfinished, and DATA is a plist: for `:user' markers, its :details is a
+text that describes them.  The other keys are as in `eprof-profile'."
   (let* ((functions (vconcat (plist-get data :functions)))
          (stacks (vconcat (plist-get data :stacks)))
          (cache (make-vector (length stacks) nil))
@@ -660,12 +660,18 @@ the samples, and their COUNTs, whatever they are."
               (push (cons stack (aref sample 2)) result)))))
     (nreverse result)))
 
+(defvar eprof--full-ranges (make-hash-table :test 'eq :weakness 'key)
+  "Cache of `eprof--full-range', by vector of wall-clock times.")
+
 (defun eprof--full-range (profile)
   "Return the time range of PROFILE's samples.
 A time range is (START . END), in microseconds since profiling started,
 START included and END not."
   (let ((times (eprof-profile-wall-times profile)))
-    (cons (cl-reduce #'min times) (1+ (cl-reduce #'max times)))))
+    (or (gethash times eprof--full-ranges)
+        (puthash times
+                 (cons (cl-reduce #'min times) (1+ (cl-reduce #'max times)))
+                 eprof--full-ranges))))
 
 (defun eprof--range (state)
   "Return the time range whose samples STATE's views show, or nil for all."
@@ -1184,6 +1190,7 @@ methods work for any type.")
 (autoload 'eprof-demo "eprof-demo" nil t)
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
+(autoload 'eprof-firefox-read-file "eprof-firefox")
 (autoload 'eprof-folded-read-file "eprof-folded")
 (autoload 'eprof-perf-read-file "eprof-perf")
 (autoload 'eprof-profiler-report "eprof-emacs" nil t)
@@ -5287,7 +5294,7 @@ Only the names of traced Common Lisp functions have packages: see
               (:trace
                (list "traced call"
                      (and (plist-get data :non-local-exit) "non-local exit")))
-              (_ (list "marker")))
+              (_ (list (or (plist-get data :details) "marker"))))
             (list (and (null end) "still going when profiling stopped"))))
      ", ")))
 
@@ -6218,7 +6225,8 @@ Those profiles all came from SLIME."
      data)))
 
 (defvar eprof-file-readers
-  '(eprof-emacs-read-file eprof-perf-read-file eprof-folded-read-file)
+  '(eprof-emacs-read-file eprof-firefox-read-file eprof-perf-read-file
+    eprof-folded-read-file)
   "Functions that read profiles of other formats, for `eprof-find-file'.
 Each is called with the name of the file, in a buffer with its
 contents, and returns a profile made by `eprof-parse-profile', or nil
@@ -6228,11 +6236,11 @@ if the file is not in its format.")
   "Load a profile from FILE, and show it.
 FILE may have been written by `eprof-export', or be in one of the
 formats of `eprof-file-readers': the profiles that
-`profiler-report-write-profile' saves, the output of `perf script', and
-folded stacks.  The transforms and filters of those that `eprof-export'
-wrote are restored.
-As it is not in a running program, the disassembly of its functions is
-not available, but their sources may be: see `eprof-view-source'."
+`profiler-report-write-profile' saves, those of the Firefox Profiler,
+the output of `perf script', and folded stacks.  The transforms and
+filters of those that `eprof-export' wrote are restored.  As it is not
+in a running program, the disassembly of its functions is not available,
+but their sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))
   (let ((data (with-temp-buffer
                 (insert-file-contents file)

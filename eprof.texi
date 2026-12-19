@@ -73,8 +73,8 @@ fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
 @item
 Emacs itself, through its native profiler.  @xref{Profiling Emacs};
 @item
-files saved by eprof, the output of Linux's @command{perf}, or folded
-stacks.  @xref{Profile files}.
+files saved by eprof or the Firefox Profiler, the output of Linux's
+@command{perf}, or folded stacks.  @xref{Profile files}.
 @end itemize
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
@@ -415,8 +415,9 @@ background a little toward the foreground, which suits any theme.
 Open a profile, and show its call tree.  It can be one saved with
 @code{eprof-export}, which comes with its transforms and filters, and
 whose functions' sources are where they were when it was saved, one
-saved by Emacs's profiler (@pxref{Profiling Emacs}), the output of
-@command{perf script}, or a file of folded stacks, as described below.
+saved by Emacs's profiler (@pxref{Profiling Emacs}) or by the Firefox
+Profiler, the output of @command{perf script}, or a file of folded
+stacks, as described below.
 @kbditem{E, eprof-export}
 Save the profile to a file, after a report of what the views show, as
 comments.  It keeps the source locations of the functions, for viewing
@@ -425,6 +426,20 @@ saves instead the stacks shown, in the folded stacks format of other
 flame graph tools, and one ending in @file{.json} or @file{.json.gz},
 the whole profile in the Firefox Profiler's format.
 @end table
+
+@cindex Firefox Profiler, opening its files
+The files that the Firefox Profiler saves, which end in @file{.json} or
+@file{.json.gz}, have the profiles of Firefox, and those of samply and
+other programs that write its format.  All of the threads with samples or
+markers are shown.  Markers are described as the Firefox Profiler does,
+but garbage collections in Firefox are markers like others, as they don't
+stop every thread.  In profiles with JavaScript, the other functions are
+shown as foreign.  Allocations, counters and screenshots are not shown.
+The profiles that Firefox itself writes, without the Firefox Profiler, are
+in another format: open them there, and save them.
+
+The profiles that eprof saves with a name ending in @file{.json} can be
+opened too, but @file{.sprof} files keep more, such as the transforms.
 
 @cindex perf
 To see a profile made by Linux's @command{perf}, save what
