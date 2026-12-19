@@ -2457,9 +2457,9 @@ Lisp, can do this."
             ("2" "flame graph" eprof-flame-graph)
             ("3" "function list" eprof-function-list)
             ("4" "stack chart" eprof-stack-chart)
-            ("5" "timeline on or off" eprof-timeline)
-            ("6" "marker chart" eprof-marker-chart)
-            ("7" "marker table" eprof-marker-table)
+            ("5" "marker chart" eprof-marker-chart)
+            ("6" "marker table" eprof-marker-table)
+            ("0" "timeline on or off" eprof-timeline)
             ("e" "markers in stack chart on or off"
              eprof-toggle-chart-markers)
             ("o" "go to timeline or back" eprof-other-view)
@@ -2499,7 +2499,7 @@ Lisp, can do this."
             ("M-p" "previous match" eprof-previous-match :transient t)]
            ["Function list"
             :if eprof--menu-table-p
-            ("RET" "callers and callees" eprof-table-select)
+            ("RET" "callers/callees on or off" eprof-table-select)
             ("O" "sort by next column" eprof-table-cycle-sort)]
            ["Flame graph: zoom"
             :if eprof--menu-flamegraph-p
@@ -2566,9 +2566,9 @@ Use a transient menu if available, otherwise read one key of
     (define-key map "2" 'eprof-flame-graph)
     (define-key map "3" 'eprof-function-list)
     (define-key map "4" 'eprof-stack-chart)
-    (define-key map "5" 'eprof-timeline)
-    (define-key map "6" 'eprof-marker-chart)
-    (define-key map "7" 'eprof-marker-table)
+    (define-key map "5" 'eprof-marker-chart)
+    (define-key map "6" 'eprof-marker-table)
+    (define-key map "0" 'eprof-timeline)
     (define-key map "e" 'eprof-toggle-chart-markers)
     (define-key map "o" 'eprof-other-view)
     (define-key map "z" 'eprof-toggle-full-frame)
@@ -3731,7 +3731,7 @@ Interactively, describe the function at point."
 Each line shows a function's self samples, where it was the innermost
 frame, and its total samples, with it anywhere on the stack.
 \\[eprof-table-select] shows a function's callers above its callees, all calls
-merged, and \\[eprof-function-list] removes them.  These are flame graphs,
+merged, or hides them if they are shown already.  These are flame graphs,
 or call trees after \\[eprof-toggle-callers-callees-graphs]; in either, \\[eprof-callers-and-callees] selects the function at
 point in turn.
 
@@ -3849,16 +3849,31 @@ The transforms of the call tree apply to the function at point too.
   (message "Sorted by %s" eprof--table-sort)
   (eprof--table-refresh))
 
+(defun eprof--callers-callees-shown (state)
+  "Return the function of STATE whose callers and callees are on screen."
+  (and (get-buffer-window (eprof--buffer-name state 'callers))
+       (eprof-state-selected state)))
+
+(defun eprof--hide-callers-callees (state)
+  "Show just STATE's function list, without any callers and callees."
+  (setf (eprof-state-selected state) nil)
+  (eprof--show 'table state))
+
 (defun eprof-table-select ()
-  "Show the callers and callees of the function at point."
+  "Show the callers and callees of the function at point, or hide them.
+Hide them if they are already those of that function."
   (interactive)
-  (eprof--show-callers-callees (eprof--function-at-point)))
+  (let ((state (eprof--state))
+        (f (eprof--function-at-point)))
+    (if (and f (eql f (eprof--callers-callees-shown state)))
+        (eprof--hide-callers-callees state)
+      (eprof--show-callers-callees f))))
 
 (defun eprof-table-mouse-select (event)
   "Show the callers and callees of the function clicked on."
   (interactive "e")
   (mouse-set-point event)
-  (eprof-table-select))
+  (eprof--show-callers-callees (eprof--function-at-point)))
 
 (defvar eprof--side-trees nil
   "Whether to show callers and callees as call trees, not flame graphs.")
@@ -3991,19 +4006,16 @@ They appear beside the function list.  Hide them if they are already
 those of the function at point, or if there is none there."
   (interactive)
   (let* ((state (eprof--state))
-         (shown (and (get-buffer (eprof--buffer-name state 'callers))
-                     (eprof-state-selected state)))
+         (shown (eprof--callers-callees-shown state))
          (f (plist-get (eprof--context) :function)))
     (if (and shown (or (null f) (eql f shown)))
-        (progn
-          (setf (eprof-state-selected state) nil)
-          (eprof--show 'table state))
+        (eprof--hide-callers-callees state)
       (eprof--show-callers-callees (eprof--function-at-point)))))
 
 (defun eprof-function-list (&optional reload)
   "Show the functions of the last profile, with their self and total samples.
-\\<eprof-table-mode-map>\\[eprof-table-select] there shows a function's callers and callees, and this
-command removes them.  From another view, go to the function at point.
+\\<eprof-table-mode-map>\\[eprof-table-select] there shows or hides a function's callers and callees, and
+this command hides them.  From another view, go to the function at point.
 
 Called from outside the profile views, show the profile shown last.
 With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
@@ -4211,10 +4223,10 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
     (define-key map "H" 'eprof-toggle-hidden-frames)
-    (define-key map "5" 'eprof-timeline)
+    (define-key map "0" 'eprof-timeline)
     (define-key map "o" 'eprof-other-view)
     (define-key map "q" 'eprof-timeline)
-    (dolist (key '("1" "2" "3" "4" "6" "7" "e" "z" "|" "E" "L" "P" "G" "B" "?"))
+    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "E" "L" "P" "G" "B" "?"))
       (define-key map key 'eprof-timeline-run-in-view))
     map)
   "Keymap of `eprof-timeline-mode'.")
@@ -4242,8 +4254,8 @@ Click a thread's name, or press \\`SPC' on it, to show only its samples.
 thread.  The stack chart shows a single thread, which is then the one
 marked here, and clicking a time of another thread shows that one.
 
-The views' keys \\`1' to \\`4' also work here, \\`o' goes to the view and back, and
-\\`5' or \\`q' hides the timeline.
+The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
+\\`0' or \\`q' hides the timeline.
 
 \\{eprof-timeline-mode-map}"
   (setq truncate-lines t

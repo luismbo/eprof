@@ -159,7 +159,7 @@ Show a flame graph.  Flame graphs are drawn by an adapted copy of the
 Show a table of functions, with their self and total samples.
 @kbd{RET} on a function shows its callers above its callees, all its
 calls merged, as flame graphs or as trees: @kbd{|} switches between
-them.  This command removes them again.
+them.  @kbd{RET} on the same function, or this command, hides them again.
 
 @cmditem{eprof-stack-chart}
 Show the stack chart of one thread: a timeline where each box is a
@@ -226,12 +226,11 @@ every view, flame graphs and stack charts included.
 @kbditem{?, eprof-menu}
 Show a menu of the commands, if the @code{transient} package is
 available (it is part of Emacs 28 and later).
-@item 1, 2, 3, 4
-Switch to the call tree, flame graph, function list or stack chart view.
-@kbditem{5, eprof-timeline}
+@item 1, 2, 3, 4, 5, 6
+Switch to the call tree, flame graph, function list, stack chart, marker
+chart or marker table.
+@kbditem{0, eprof-timeline}
 Show or hide the timeline.
-@item 6, 7
-Switch to the marker chart or the marker table.
 @kbditem{e, eprof-toggle-chart-markers}
 Show or hide markers above the stack chart.
 @kbditem{o, eprof-other-view}

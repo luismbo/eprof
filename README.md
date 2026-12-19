@@ -51,7 +51,8 @@ After `M-x profiler-start` and `M-x profiler-stop`, `M-x
 eprof-profiler-report` shows a profile of Emacs.  `M-x eprof-find-file`
 opens a profile saved with `eprof-export` or by Emacs's profiler or the
 Firefox Profiler, the output of `perf script`, or any of the others above.
-In the views, `?` shows a menu of the commands, and `1` to `7` switch views.
+In the views, `?` shows a menu of the commands, `1` to `6`
+switch views, and `0` shows or hides the timeline.
 The manual, `eprof.texi`, describes them all.
 
 ## For programs that make profiles

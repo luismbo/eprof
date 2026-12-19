@@ -1810,7 +1810,26 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                 (should (eql (eprof--function-at-point) 3))
                 (eprof-table-select)
                 (should (eql (eprof-state-selected state) 3))
-                (should (= (length (window-list)) 3)))))
+                (should (= (length (window-list)) 3)))
+              ;; On the same function, it hides them.
+              (eprof-table-select)
+              (should (one-window-p))
+              (should (eq eprof--view 'table))
+              (should-not (eprof-state-selected state))
+              (should (eql (eprof--function-at-point) 3))
+              ;; On another, it shows that one's.
+              (eprof-table-select)
+              (forward-line (if (eobp) -1 1))
+              (unless (eprof--function-at-point) (forward-line -2))
+              (let ((other (eprof--function-at-point)))
+                (should-not (eql other 3))
+                (eprof-table-select)
+                (should (eql (eprof-state-selected state) other))
+                (should (= (length (window-list)) 3)))
+              ;; If their windows are gone, it shows them again.
+              (delete-other-windows)
+              (eprof-table-select)
+              (should (= (length (window-list)) 3))))
         (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-quit ()

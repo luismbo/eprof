@@ -132,7 +132,7 @@ Do it TIMES times."
   (shots-write "call-tree.png")
   (shots-keys "2")
   (shots-write "flame-graph.png")
-  (shots-keys "7")
+  (shots-keys "6")
   (shots-write "markers.png")
   (shots-keys "3")
   (goto-char (point-min))
