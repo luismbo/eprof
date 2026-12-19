@@ -160,14 +160,30 @@ nil."
                                      when interval do (push interval intervals)
                                      nconc samples)
                             #'< :key #'cadr)))
-         (base (or (cl-loop for samples in samples
-                            when samples minimize (cadr (car samples)))
-                   0)))
+         (first (or (cl-loop for samples in samples
+                             when samples minimize (cadr (car samples)))
+                    0))
+         (profiles (cl-loop for (_ . profiles) in threads append profiles))
+         ;; Old profiles, with timestamps, have these in seconds.
+         (timed (cl-loop for profile in profiles
+                         always (and (alist-get 'startTime profile)
+                                     (null (alist-get 'timestamps profile)))))
+         (base (if timed
+                   (cl-loop for profile in profiles
+                            minimize (alist-get 'startTime profile) into start
+                            finally return (min start first))
+                 first))
+         (end (and timed
+                   (cl-loop for profile in profiles
+                            for end = (alist-get 'endTime profile)
+                            when end maximize end))))
     (dolist (thread samples)
       (dolist (sample thread) (cl-decf (nth 1 sample) base)))
     (append
      (list :source :chrome
            :mode :cpu
+           :profiling-start 0
+           :profiling-end (and end (round (- end base)))
            :interval (let ((interval (car (sort intervals #'<))))
                        (and interval (> interval 0) (/ interval 1000000.0)))
            :start-time (and start (round (+ start (/ base 1000.0))))

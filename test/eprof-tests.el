@@ -1901,6 +1901,30 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                       :usage-before 5000000 :usage-after 2000000))
                 (:trace 1 "BAR" 75000 nil nil))))))
 
+(ert-deftest eprof-time-origin ()
+  "Time starts when profiling did, or with the first sample or marker."
+  (cl-flet ((range (&rest properties)
+              (eprof--full-range
+               (apply #'eprof-tests--marked-profile properties))))
+    (should (equal (range) '(5000 . 100001)))
+    (should (equal (range :markers nil) '(10000 . 100001)))
+    (should (equal (range :profiling-start 0) '(0 . 100001)))
+    (should (equal (range :profiling-start 0 :profiling-end 120000)
+                   '(0 . 120000)))
+    ;; Never after the first sample, or before the last.
+    (should (equal (range :profiling-start 50000 :profiling-end 60000)
+                   '(10000 . 100001))))
+  (let* ((profile (eprof-tests--marked-profile :profiling-start 0
+                                               :profiling-end 120000))
+         (meta (alist-get 'meta (eprof--firefox-profile
+                                 (eprof--make-state profile nil)))))
+    (should (= (alist-get 'profilingStartTime meta) 0))
+    (should (= (alist-get 'profilingEndTime meta) 120))
+    ;; It survives saving the profile.
+    (should (equal (eprof--full-range
+                    (eprof-parse-profile (eprof--profile-data profile)))
+                   '(0 . 120000)))))
+
 (ert-deftest eprof-gc-pauses ()
   "GC pauses are left out of samples' time, and not counted twice."
   (let ((profile (eprof-tests--marked-profile)))
@@ -1926,7 +1950,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
     (should (equal (eprof--paused-shares profile '(0 . 100000) 4)
                    [0.0 0.72 0.72 0.0]))
     (should (string-match-p
-             "GC 36.0 ms (40%)"
+             "GC 36.0 ms (38%)"
              (eprof--breadcrumbs
               (eprof--make-state profile nil))))))
 

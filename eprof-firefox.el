@@ -252,6 +252,22 @@ DATA refers to."
                      text))))
       (and (not (equal text "")) text))))
 
+(defun eprof-firefox--first-marker (table)
+  "Return when the first of the markers of TABLE began, or nil."
+  (let ((phases (alist-get 'phase table))
+        (datas (alist-get 'data table)))
+    (cl-loop for time across (or (alist-get 'startTime table)
+                                 (alist-get 'time table)
+                                 [])
+             for i from 0
+             for start = (or (and (null phases)
+                                  (alist-get 'startTime
+                                             (eprof-import--ref datas i)))
+                             time)
+             ;; Those of phase 3 only have an end.
+             when (and start (not (eql (eprof-import--ref phases i) 3)))
+             minimize start)))
+
 (defun eprof-firefox--markers (table thread base strings schemas own)
   "Return the markers of TABLE, of THREAD, for `eprof-parse-profile'.
 BASE is the time that times are relative to, and STRINGS and SCHEMAS as
@@ -377,14 +393,25 @@ between the samples of each thread, if they are known."
                          (< 0 (length (alist-get
                                        'name (alist-get 'markers thread))))))
                    (append (alist-get 'threads json) nil)))
-         (base (cl-loop
-                for thread in threads
-                for samples = (alist-get 'samples thread)
-                for first = (eprof-import--ref
-                             (or (alist-get 'time samples)
-                                 (alist-get 'timeDeltas samples))
-                             0)
-                when first minimize first))
+         (first (cl-loop
+                 for thread in threads
+                 for samples = (alist-get 'samples thread)
+                 for first = (eprof-import--ref
+                              (or (alist-get 'time samples)
+                                  (alist-get 'timeDeltas samples))
+                              0)
+                 when first minimize first))
+         ;; The Firefox Profiler ignores one without the other.
+         (end (and first (alist-get 'profilingStartTime meta)
+                   (alist-get 'profilingEndTime meta)))
+         (base (and first
+                    (min first
+                         (or (and end (alist-get 'profilingStartTime meta))
+                             (cl-loop for thread in threads
+                                      for start = (eprof-firefox--first-marker
+                                                   (alist-get 'markers thread))
+                                      when start minimize start)
+                             first))))
          (cpu-unit (alist-get 'threadCPUDelta (alist-get 'sampleUnits meta)))
          (cpu-scale (cond ((member cpu-unit '("µs" "us")) 1.0)
                           ((equal cpu-unit "ns") 0.001)))
@@ -477,6 +504,8 @@ between the samples of each thread, if they are known."
             :interval (and interval (> interval 0) (/ interval 1000.0))
             :start-time (let ((start (alist-get 'startTime meta)))
                           (and start (> start 0) (round (+ start base))))
+            :profiling-start (and timed 0)
+            :profiling-end (and timed end (round (* 1000 (- end base))))
             :group-label (if kinds "group" "resource")
             :threads (eprof-firefox--thread-names threads)
             :functions (reverse (eprof-firefox--builder-functions builder))

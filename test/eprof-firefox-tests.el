@@ -141,6 +141,28 @@
     (should (= (eprof-profile-start-time new) 1000500))
     (should (= (eprof-profile-interval new) 0.001))))
 
+(ert-deftest eprof-firefox-origin ()
+  "Time counts from when profiling started, or the first sample or marker."
+  (cl-flet ((times (from to)
+              (let ((profile (eprof-firefox-tests--read
+                              (replace-regexp-in-string
+                               (regexp-quote from) to
+                               eprof-firefox-tests--new t t))))
+                (list (eprof--full-range profile)
+                      (aref (eprof-profile-wall-times profile) 0)
+                      (nth 3 (aref (eprof-profile-markers profile) 1))
+                      (eprof-profile-start-time profile)))))
+    (let ((meta "\"startTime\": 1000000,"))
+      (should (equal (times meta meta) '((0 . 3001) 0 500 1000500)))
+      (should (equal (times meta (concat meta " \"profilingStartTime\": 490,
+                                         \"profilingEndTime\": 510,"))
+                     '((0 . 20000) 10000 10500 1000490)))
+      ;; The Firefox Profiler wants both.
+      (should (equal (times meta (concat meta " \"profilingStartTime\": 490,"))
+                     '((0 . 3001) 0 500 1000500))))
+    ;; A marker before the first sample.
+    (should (equal (car (times "500.5, 501" "498, 501")) '(0 . 5001)))))
+
 (defun eprof-firefox-tests--simple (samples &optional meta)
   "Return a profile in JSON with SAMPLES and META, whose functions are a and b."
   (format "{\"meta\": {\"interval\": 2, \"preprocessedProfileVersion\": 56 %s},

@@ -278,15 +278,16 @@ allocated."
   mode interval threads functions samples timeline names groups locations
   wall-times cpu-times start-time product internal-groups
   markers records-markers
-  source (group-label "group") hideable case-folded (unit 'samples))
+  source (group-label "group") hideable case-folded (unit 'samples)
+  profiling-start profiling-end)
 
 (defun eprof-parse-profile (data)
   "Make a `eprof-profile' from DATA, a plist.
 Its keys are :mode, :interval, :threads, :functions, :stacks, :samples,
-:timeline, :wall-times, :cpu-times, :start-time, :markers,
-:records-markers, :locations, :source, :product, :group-label,
-:internal-groups, :hideable, :case-folded and :unit.  All but :functions,
-:stacks and :samples are optional.
+:timeline, :wall-times, :cpu-times, :start-time, :profiling-start,
+:profiling-end, :markers, :records-markers, :locations, :source,
+:product, :group-label, :internal-groups, :hideable, :case-folded and
+:unit.  All but :functions, :stacks and :samples are optional.
 
 :mode is `:cpu', `:time' or `:alloc', or `:samples' if unknown, and
 :interval the sampling interval, in seconds.  :functions is a list of
@@ -296,10 +297,17 @@ PREFIX is the id of the stack without its innermost frame, or nil.
 :samples and :timeline are lists of (STACK-ID THREAD COUNT).  :markers
 is a list of (KIND THREAD NAME START END DATA): KIND is `:gc', `:trace'
 or `:user', THREAD indexes :threads, or is nil for a GC in a thread
-without samples, START and END are times in microseconds since
-profiling started, as in :wall-times, with END nil if the marker was
-unfinished, and DATA is a plist: for `:user' markers, its :details is a
-text that describes them.  The other keys are as in `eprof-profile'."
+without samples, START and END are times in microseconds, by the same
+clock as :wall-times, with END nil if the marker was unfinished, and
+DATA is a plist: for `:user' markers, its :details is a text that
+describes them.
+
+:profiling-start and :profiling-end are when profiling started and
+stopped, by that clock too.  The views count time from the former, which
+is usually 0; without it, from the earliest sample or marker.
+:start-time is when that clock was at 0, in milliseconds since 1970.
+
+The other keys are as in `eprof-profile'."
   (let* ((functions (vconcat (plist-get data :functions)))
          (stacks (vconcat (plist-get data :stacks)))
          (cache (make-vector (length stacks) nil))
@@ -341,6 +349,8 @@ text that describes them.  The other keys are as in `eprof-profile'."
        :cpu-times (and (plist-get data :cpu-times)
                        (vconcat (plist-get data :cpu-times)))
        :start-time (plist-get data :start-time)
+       :profiling-start (plist-get data :profiling-start)
+       :profiling-end (plist-get data :profiling-end)
        :markers (vconcat (plist-get data :markers))
        :records-markers (plist-get data :records-markers)
        :source (plist-get data :source)
@@ -651,17 +661,27 @@ the samples, and their COUNTs, whatever they are."
     (nreverse result)))
 
 (defvar eprof--full-ranges (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--full-range', by vector of wall-clock times.")
+  "Cache of `eprof--full-range', by profile.")
 
 (defun eprof--full-range (profile)
-  "Return the time range of PROFILE's samples.
-A time range is (START . END), in microseconds since profiling started,
-START included and END not."
-  (let ((times (eprof-profile-wall-times profile)))
-    (or (gethash times eprof--full-ranges)
-        (puthash times
-                 (cons (cl-reduce #'min times) (1+ (cl-reduce #'max times)))
-                 eprof--full-ranges))))
+  "Return the time range of PROFILE, which must have the times of samples.
+A time range is (START . END), in microseconds, START included and END
+not.  As in the Firefox Profiler, it starts when profiling did, if that
+is known.  Otherwise, it starts with the first sample or marker."
+  (or (gethash profile eprof--full-ranges)
+      (puthash
+       profile
+       (let* ((times (eprof-profile-wall-times profile))
+              (first (cl-reduce #'min times))
+              (end (1+ (cl-reduce #'max times))))
+         (cons (min first
+                    (or (eprof-profile-profiling-start profile)
+                        (cl-loop for marker across (eprof-profile-markers
+                                                    profile)
+                                 minimize (nth 3 marker))
+                        first))
+               (max end (or (eprof-profile-profiling-end profile) end))))
+       eprof--full-ranges)))
 
 (defun eprof--range (state)
   "Return the time range whose samples STATE's views show, or nil for all."
@@ -679,7 +699,7 @@ It has the digits needed to tell apart times STEP microseconds apart."
     (format (format "%%.%df %%s" digits) (/ time unit) (if seconds "s" "ms"))))
 
 (defun eprof--range-label (profile range)
-  "Return RANGE as text, counting from the first sample of PROFILE."
+  "Return RANGE as text, counting from the start of PROFILE."
   (let* ((origin (car (eprof--full-range profile)))
          (start (- (car range) origin))
          (end (- (cdr range) origin))
@@ -5772,7 +5792,7 @@ Line it up with the timeline, if that is above."
                                (nth 1 marker))))
               (insert (propertize
                        (format eprof--marker-table-columns
-                               ;; It may begin before the first sample.
+                               ;; It may begin before profiling did.
                                (let ((time (- (nth 3 marker) origin)))
                                  (concat (if (< time 0) "-" "")
                                          (eprof--format-time (abs time))))
@@ -6026,6 +6046,8 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
               :wall-times (append (eprof-profile-wall-times profile) nil)
               :cpu-times (append (eprof-profile-cpu-times profile) nil)
               :start-time (eprof-profile-start-time profile)
+              :profiling-start (eprof-profile-profiling-start profile)
+              :profiling-end (eprof-profile-profiling-end profile)
               :markers (append (eprof-profile-markers profile) nil)
               :records-markers (eprof-profile-records-markers
                                 profile)
@@ -6594,6 +6616,10 @@ whatever the views show."
        . ((interval . ,(* 1000.0 (or (eprof-profile-interval profile)
                                      0.01)))
           (startTime . ,(or (eprof-profile-start-time profile) 0))
+          ,@(when (eprof--times-known-p profile)
+              (let ((range (eprof--full-range profile)))
+                `((profilingStartTime . ,(/ (car range) 1000.0))
+                  (profilingEndTime . ,(/ (cdr range) 1000.0)))))
           (processType . 0)
           (product . ,(eprof--product profile))
           (stackwalk . 0)

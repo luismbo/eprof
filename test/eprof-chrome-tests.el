@@ -44,7 +44,9 @@
                      ("(garbage collector)" 0 1))))
     ;; Time never goes back.
     (should (equal (append (eprof-profile-wall-times profile) nil)
-                   '(0 1000 3000 3000)))
+                   '(100 1100 3100 3100)))
+    ;; It counts from when profiling started.
+    (should (equal (eprof--full-range profile) '(0 . 4000)))
     (should (= (eprof-profile-interval profile) 0.001))
     (should (equal (append (eprof-profile-functions profile) nil)
                    '(("(anonymous)" "@x/y" :code) ("push" nil :foreign)
