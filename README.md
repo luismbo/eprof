@@ -2,7 +2,13 @@
 
 Views of statistical profiles in Emacs, modeled on the
 [Firefox Profiler](https://profiler.firefox.com) and
-[speedscope](https://www.speedscope.app):
+[speedscope](https://www.speedscope.app).  See
+[its page](https://luismbo.github.io/eprof/) for more pictures and the
+manual.
+
+![A stack chart of one thread, under a timeline of three](https://luismbo.github.io/eprof/images/stack-chart.png)
+
+It has:
 
 - a call tree, top-down or inverted;
 - a flame graph;
@@ -30,9 +36,9 @@ make.  For now, they come from:
   profiles of SBCL's `sb-sprof`.
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
-work in Emacs 27.1 and later.  They are drawn by a copy of
-[emacs-flamegraph](https://github.com/dgutov/emacs-flamegraph), renamed,
-in `eprof-flamegraph.el`.
+work in Emacs 27.1 and later.  They are drawn by an adapted
+copy of [emacs-flamegraph](https://github.com/dgutov/emacs-flamegraph), in
+`eprof-flamegraph.el`.
 
 ## Using it
 
@@ -58,7 +64,9 @@ manual.
 
 ## Development
 
-`make check` runs the tests, and `make` compiles.
+`make check` runs the tests, and `make` compiles.  `make site` builds the
+web page in `_site`, with its screenshots, which are not kept in git.  It
+needs Emacs 30.1 with graphics, `xvfb-run`, `ffmpeg` and `makeinfo`.
 
 eprof is free software, under the GNU General Public License, version 3
 or later: see `LICENSE`.

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eprof: explore profiles in Emacs</title>
+<meta name="description" content="An Emacs package that shows CPU and memory profiles as call trees, flame graphs, stack charts and timelines.">
+<meta property="og:title" content="eprof: explore profiles in Emacs">
+<meta property="og:image" content="https://luismbo.github.io/eprof/images/stack-chart.png">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <nav>
+    <b>eprof</b>
+    <span><a href="manual.html">Manual</a> <a href="https://github.com/luismbo/eprof">Source</a></span>
+  </nav>
+  <h1>Explore profiles in Emacs</h1>
+  <p>eprof shows where a program spends its time and memory, as call trees,
+  flame graphs, stack charts and timelines. It is modeled on the
+  <a href="https://profiler.firefox.com">Firefox Profiler</a> and
+  <a href="https://www.speedscope.app">speedscope</a>, and works from the
+  keyboard or the mouse.</p>
+  <figure class="hero">
+    <video id="tour" autoplay muted loop playsinline width="1516" height="870"
+           poster="images/stack-chart.png" src="images/timeline.mp4"
+           aria-label="Selecting a time range in the timeline. The call tree follows, and then the same range is shown as a stack chart and a flame graph."></video>
+    <img src="images/stack-chart.png" width="1516" height="870"
+         alt="A stack chart of the main thread under a timeline of three threads.">
+    <button type="button" onclick="const v = document.getElementById('tour');
+      if (v.paused) v.play(); else v.pause();
+      this.textContent = v.paused ? 'Play' : 'Pause'">Pause</button>
+  </figure>
+</header>
+
+<main>
+  <h2>The views</h2>
+  <p>They all show the same samples. Select a time range, filter by name, or
+  focus on, merge or drop a function, and every view follows.</p>
+  <div class="views">
+    <figure class="wide">
+      <img loading="lazy" src="images/stack-chart.png" width="1516" height="870"
+           alt="Stack chart, with rows of markers above the stacks and garbage collections between them.">
+      <figcaption><h3>Stack chart and timeline</h3>
+      <p>What each thread was doing over time, with garbage collections and the
+      phases that the program marked.</p></figcaption>
+    </figure>
+    <figure>
+      <img loading="lazy" src="images/call-tree.png" width="1096" height="660"
+           alt="Call tree with total and self sample counts, opened along the heaviest path.">
+      <figcaption><h3>Call tree</h3>
+      <p>Top-down, or inverted to start from the functions that take the time.</p></figcaption>
+    </figure>
+    <figure>
+      <img loading="lazy" src="images/flame-graph.png" width="1096" height="660"
+           alt="Flame graph of one thread.">
+      <figcaption><h3>Flame graph</h3>
+      <p>Zoom into any frame, and go back and forward between zooms.</p></figcaption>
+    </figure>
+    <figure>
+      <img loading="lazy" src="images/functions.png" width="1096" height="660"
+           alt="List of functions, with the callers and callees of the selected one.">
+      <figcaption><h3>Functions</h3>
+      <p>A sortable list, with the callers and callees of the one selected.</p></figcaption>
+    </figure>
+    <figure>
+      <img loading="lazy" src="images/markers.png" width="1096" height="660"
+           alt="Table of markers with their start, duration and thread.">
+      <figcaption><h3>Markers</h3>
+      <p>Garbage collections, traced calls and other events, in a chart or a
+      table.</p></figcaption>
+    </figure>
+  </div>
+
+  <h2>What it opens</h2>
+  <table>
+    <tr><th>Emacs</th><td>Its built-in profiler, for both CPU and memory</td></tr>
+    <tr><th>Common Lisp</th><td>SBCL’s <code>sb-sprof</code>, through <a href="https://slime.common-lisp.dev">SLIME</a></td></tr>
+    <tr><th>Linux <code>perf</code></th><td>The output of <code>perf script</code></td></tr>
+    <tr><th>Firefox Profiler</th><td>Profiles of Firefox, samply and others that it can save</td></tr>
+    <tr><th>Chrome and Node.js</th><td>CPU and heap profiles, and Trace Event files</td></tr>
+    <tr><th>speedscope</th><td>Its own files, which py-spy, rbspy and others also write</td></tr>
+    <tr><th>Folded stacks</th><td>The input of <code>flamegraph.pl</code> and similar tools</td></tr>
+  </table>
+  <p style="margin-top:20px">It can also save profiles, or open them in the Firefox Profiler or
+  speedscope in your browser.</p>
+
+  <h2>Try it</h2>
+  <p>With Emacs 29 or later, install it from its repository:</p>
+  <pre>M-x package-vc-install RET https://github.com/luismbo/eprof RET</pre>
+  <p>Then look at the profile shown on this page:</p>
+  <pre>M-x eprof-demo</pre>
+  <p>To profile Emacs itself, use <kbd>M-x profiler-start</kbd>, do something
+  slow, and then use <kbd>M-x eprof-profiler-report</kbd>. To open a file, use
+  <kbd>M-x eprof-find-file</kbd>. In any view, <kbd>?</kbd> shows a menu of
+  what you can do.</p>
+  <p>Flame graphs and stack charts need Emacs 30.1 or later. The other views
+  work in Emacs 27.1 and later.</p>
+</main>
+
+<footer>eprof is free software, under the GNU General Public License, version 3 or
+later. Its flame graphs are drawn by an adapted copy of
+<a href="https://github.com/dgutov/emacs-flamegraph">emacs-flamegraph</a>.</footer>
+</body>
+</html>

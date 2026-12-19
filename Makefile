@@ -22,8 +22,24 @@ check: compile
 
 clean:
 	rm -f *.elc test/*.elc
+	rm -rf _site _shots
 
-.PHONY: all compile check clean
+# The web page, in _site.  It needs xvfb, ffmpeg and makeinfo.
+XVFB = xvfb-run -a -s "-screen 0 2400x1600x24 -dpi 96"
+
+site: compile
+	rm -rf _site _shots
+	mkdir -p _site/images _shots
+	cp site/index.html site/style.css _site
+	SHOTS=$(CURDIR)/_shots $(XVFB) $(EMACS) -Q -L . -l site/shots.el
+	cp _shots/*.png _site/images
+	ffmpeg -v error -y -f concat -i _shots/timeline/frames.txt \
+		-vf "fps=20,scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 \
+		-crf 20 -preset slow -pix_fmt yuv420p -movflags +faststart \
+		_site/images/timeline.mp4
+	makeinfo --html --no-split -o _site/manual.html eprof.texi
+
+.PHONY: all compile check clean site
 
 eprof-emacs.elc: eprof.elc
 
