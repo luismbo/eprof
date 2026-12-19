@@ -17,7 +17,7 @@
 
 ;;; Commentary:
 
-;; `M-x eprof-demo' shows demo/eprof-demo.sprof, a profile of the Common Lisp
+;; `M-x eprof-demo' shows demo/eprof-demo.eprof, a profile of the Common Lisp
 ;; program in demo/eprof-demo.lisp.  It was recorded with a version of SBCL's
 ;; profiler that keeps the time of each sample, and markers, so all of the
 ;; views have something to show.  Nothing is run.
@@ -30,7 +30,7 @@
 ;;   with `T'.
 ;; - In the timeline, select the time that "server" works on one request,
 ;;   and see what it did in the call tree.  It mostly sleeps.
-;; - In the marker table, `7', compare the garbage collections, and find the
+;; - In the marker table, `6', compare the garbage collections, and find the
 ;;   calls of HANDLE-REQUEST that were left with a non-local exit.
 ;; - In the flame graph, `2', FIB is a tower: collapse its recursion with
 ;;   `x r'.  Do it to DEEP-WALK too.
@@ -49,36 +49,17 @@
                                 (locate-library "eprof-demo"))))
   "Where the demo's profile and program are.")
 
-(defun eprof-demo--locations (functions)
-  "Return the source locations of FUNCTIONS, for those of the demo program.
-FUNCTIONS are as `eprof-parse-profile' takes them."
-  (let ((file (expand-file-name "eprof-demo.lisp" eprof-demo--directory)))
-    (when (file-exists-p file)
-      (with-temp-buffer
-        (insert-file-contents file)
-        (cl-loop
-         with case-fold-search = t
-         for (name) in functions
-         collect (and (string-match "\\`SPROF-DEMO::?\\([^ ]+\\)\\'" name)
-                      (progn
-                        (goto-char (point-min))
-                        (re-search-forward
-                         (format "^(defun %s " (regexp-quote
-                                                (match-string 1 name)))
-                         nil t))
-                      (list :file file :line (line-number-at-pos))))))))
-
 (defun eprof-demo--profile ()
   "Return the demo's profile."
-  (let ((file (expand-file-name "eprof-demo.sprof" eprof-demo--directory)))
+  (let ((file (expand-file-name "eprof-demo.eprof" eprof-demo--directory)))
     (unless (file-exists-p file)
       (user-error "The demo's profile is missing: %s" file))
-    (let ((data (with-temp-buffer
-                  (insert-file-contents file)
-                  (read (current-buffer)))))
-      (eprof-parse-profile
-       (plist-put data :locations
-                  (eprof-demo--locations (plist-get data :functions)))))))
+    (let ((profile (with-temp-buffer
+                     (insert-file-contents file)
+                     (eprof-file-read-file file))))
+      ;; Its functions are not in a Lisp that SLIME may be connected to.
+      (setf (eprof-profile-source profile) nil)
+      profile)))
 
 ;;;###autoload
 (defun eprof-demo ()

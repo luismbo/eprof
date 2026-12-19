@@ -56,6 +56,7 @@ searches and time ranges apply to every view at once.
 * Getting profiles::    Where profiles come from.
 * Views::               The views, and their keys.
 * Profile files::       Saving and loading profiles.
+* File format::         Writing profiles from other programs.
 * Writing a backend::   Making profiles for eprof.
 * Index::
 @end menu
@@ -430,15 +431,15 @@ background a little toward the foreground, which suits any theme.
 @table @kbd
 @cmditem{eprof-find-file}
 Open a profile, and show its call tree.  It can be one saved with
-@code{eprof-export}, which comes with its transforms and filters, and
-whose functions' sources are where they were when it was saved, one
-saved by Emacs's profiler (@pxref{Profiling Emacs}), the Firefox
+@code{eprof-export} or by another program in the same format
+(@pxref{File format}), one saved by Emacs's profiler (@pxref{Profiling Emacs}), the Firefox
 Profiler, speedscope, Chrome or Node.js, the output of @command{perf
 script}, or a file of folded stacks, as described below.
 @kbditem{E, eprof-export}
-Save the profile to a file, after a report of what the views show, as
-comments.  It keeps the source locations of the functions, for viewing
-them after loading the profile.  A file name ending in @file{.folded}
+Save the profile to an @file{.eprof} file, after a summary of it, as
+comments.  It has the whole profile, whatever the views show, and where
+the source of each function is, but not the views' transforms and
+filters.  A file name ending in @file{.folded}
 saves instead the stacks shown, in the folded stacks format of other
 flame graph tools, and one ending in @file{.json} or @file{.json.gz},
 the whole profile in the Firefox Profiler's format, or if it ends in
@@ -457,7 +458,8 @@ The profiles that Firefox itself writes, without the Firefox Profiler, are
 in another format: open them there, and save them.
 
 The profiles that eprof saves with a name ending in @file{.json} can be
-opened too, but @file{.sprof} files keep more, such as the transforms.
+opened too, but @file{.eprof} files are easier to read, and begin with a
+summary.
 
 @cindex Chrome
 @cindex Node.js
@@ -533,8 +535,221 @@ lines, as those from py-spy and rbspy do, the lines of each function are
 joined, functions are grouped by file, and @kbd{v} shows the first line
 seen of a function.
 
+@node File format
+@chapter File format
+@cindex .eprof files
+
+Any program can write profiles for eprof, as @file{.eprof} files.  The
+format is meant to be easy to write from Lisp, and to read as text.  It
+has the same ideas as that of the
+@uref{https://github.com/firefox-devtools/profiler, Firefox Profiler}, but
+fewer of them.  This is a small but complete file:
+
+@lisp
+;;; Comments, such as a summary of the profile.
+
+(:eprof 1
+ :product "SBCL 2.6.11"
+ :language :common-lisp
+ :mode :time
+ :interval 10
+ :profiling-start 0
+ :functions (("MAIN" :group "CL-USER" :file "/src/a.lisp" :line 12)
+             ("FOO" :group "CL-USER" :file "/src/a.lisp" :line 30)
+             ("malloc" :kind :foreign))
+ :stacks ((0 nil 14) (1 0 31) (2 1))
+ :threads ((:name "main"
+            :samples ((1 10.372 0.146) (1 20.49 0.162) (2 30.582 0.178))
+            :markers ((:user "warm up" 2.693 206.853)
+                      (:gc "GC" 41 43.5 :generation 0)))))
+@end lisp
+
+@section Syntax
+
+The file is in UTF-8, and has one list, after any number of lines of
+comments, which start with a semicolon.  The list has properties: keywords,
+each followed by its value.  Everything in it is a list, a string, a
+number, a keyword, @code{nil} or @code{t}.
+
+@itemize
+@item
+The first property is @code{:eprof}, with the version of the format, which
+is 1.  It tells what the file is.  The others can be in any order.
+@item
+Keywords, @code{nil} and @code{t} can be in upper or lower case.
+@item
+In strings, only @samp{"} and @samp{\} are escaped, with a @samp{\}
+before them.  Newlines are written as they are.
+@item
+Times are in milliseconds, and can have a fraction, as in @code{10.372} or
+@code{2.5e-4}.  Other numbers are integers.  eprof rounds times to
+microseconds.
+@item
+Common Lisp programs should use doubles for times: single floats lose
+microseconds after some seconds of profiling.  They should also bind
+@code{*read-default-float-format*} to @code{double-float}, so that doubles
+are not printed with @samp{d0} at the end.  eprof understands that, and
+ratios, but other readers may not.
+@item
+Properties that are missing are the same as those that are @code{nil},
+but for @code{:markers}.
+@item
+Readers ignore the properties that they don't know.  Those can be added to
+the format without changing its version, which only changes when older
+readers would misunderstand new files.
+@end itemize
+
+Only @code{:eprof}, @code{:functions}, @code{:stacks} and @code{:threads}
+are required.
+
+@section Functions, stacks and threads
+
+@table @code
+@item :functions
+A list of @code{(@var{name} @var{properties}@dots{})}.  Functions are
+referred to by their position in it, from 0.  These are the properties:
+
+@table @code
+@item :group
+A string: what the function is part of, such as its package, module or
+library.  Groups can be collapsed into one function.
+@item :file
+Where the function is defined.  If the name is relative, it is from the
+directory of the profile.
+@item :line
+The line in the file where its definition starts, from 1.
+@item :column
+The column in that line, from 0.
+@item :kind
+Missing for the program's own functions.  Otherwise, @code{:foreign} for
+those in another language, such as C; @code{:assembly} for routines in
+assembly; @code{:gc} for the garbage collector; or @code{:unknown} if the
+profiler couldn't tell what was running.
+@end table
+
+@item :stacks
+A list of @code{(@var{function} @var{caller} @var{line})}.  Each is a
+function at the end of a stack: @var{caller} is the position, in this same
+list, of the stack of its caller, or @code{nil} if it has none.  A stack
+comes after that of its caller.
+
+@var{line} is optional.  It is the line being run in @var{function}: if it
+called another function, that of the call.  Two stacks may differ only in
+it.  For now, eprof ignores it.
+
+@item :threads
+A list with the properties of each thread:
+
+@table @code
+@item :name
+Its name.
+@item :samples
+A list of @code{(@var{stack} @var{time} @var{cpu} @var{count})}.
+@var{stack} is the position of a stack in @code{:stacks}.  The others are
+optional:
+
+@var{time} is when the sample was taken.  Without it in every sample,
+there is no timeline or stack chart.
+
+@var{cpu} is how much CPU time the thread had used by then.  Only the
+differences between samples of a thread matter.
+
+@var{count} is how many samples this stands for, 1 if missing.  Without
+times, samples with the same stack can be written as one, as in @code{(7
+nil nil 120)}.
+
+@item :markers
+What happened in the thread, as described below.
+@end table
+@end table
+
+@section Markers
+
+Markers are things that happened while profiling, with their exact start
+and end.  They are lists of @code{(@var{kind} @var{name} @var{start}
+@var{end} @var{properties}@dots{})}.  @var{end} is @code{nil} if it had not
+ended when profiling stopped, and the same as @var{start} if it took no
+time.  They are only shown if samples have times.  These are the kinds:
+
+@table @code
+@item :user
+Something that the program marked, such as a phase of its work.
+@code{:details} can be a string that says more about it.
+@item :trace
+A call to a traced function.  @code{:non-local-exit} is @code{t} if it did
+not return normally.
+@item :gc
+A garbage collection that stopped every thread, in the thread that ran it.
+The stack chart and the weight of samples take it into account.  It can
+have a @code{:generation}, and the bytes in use before and after it, as
+@code{:usage-before} and @code{:usage-after}.  Those that don't stop every
+thread should be of kind @code{:user}.
+@end table
+
+A thread without markers should have @code{:markers nil}, if the profiler
+can record them: otherwise, eprof says that it can't.  Garbage collections
+that ran in a thread that is not in the profile can be in a
+@code{:markers} property of the profile itself, with the name of the
+thread as @code{:thread}.
+
+@section Properties of the profile
+
+@table @code
+@item :product
+The name of the program that was profiled, perhaps with its version.
+@item :language
+@code{:common-lisp} or @code{:emacs-lisp}, if it is one of those.  Emacs
+may then find functions by name, if their files are missing: for Common
+Lisp, with SLIME.
+@item :mode
+What was sampled: @code{:cpu}, for threads that use the CPU; @code{:time},
+for every thread at regular intervals, even if it waits; or @code{:alloc},
+for allocations.
+@item :unit
+@code{:bytes} if @var{count} in samples is a number of bytes allocated.
+@item :interval
+The time between samples.
+@item :profiling-start
+@itemx :profiling-end
+When profiling started and stopped, by the same clock as samples and
+markers.  The former is usually 0, for times that count from it.  Without
+it, the views count time from the first sample or marker.
+@item :start-time
+When that clock was at 0, since the start of 1970, in UTC.
+@item :group-label
+What groups are called, such as @code{"package"}.
+@item :internal-groups
+A list of the groups that belong to the language's runtime, not to the
+program being profiled.
+@item :hideable
+@code{(@var{label} @var{groups}@dots{})}: groups whose functions @kbd{H}
+hides, such as those of the profiler itself, and a name for them.
+@item :case-folded
+@code{t} if the names of functions can be shown in lower case, as those of
+Common Lisp.
+@end table
+
+@section Summary
+
+Comments can come before the list, so that the file says something useful
+to those who read it as text.  eprof writes the functions with the most
+samples and the call tree.  It is optional, and eprof doesn't read it.
+
+@section Writing it from Common Lisp
+
+This function writes samples in the format.  It is
+@file{demo/write-eprof.lisp}, which comes with eprof.  It binds
+@code{*print-readably*} because some implementations would otherwise print
+some strings in a way that only Lisp can read, and
+@code{*read-default-float-format*} for the times.
+
+@verbatiminclude demo/write-eprof.lisp
+
 @node Writing a backend
 @chapter Writing a backend
+
+This is for programs that show their profiles in eprof directly, from
+Emacs.  Those that write files only need the previous chapter.
 
 A program that makes profiles gives them to eprof as plists, which
 @code{eprof-parse-profile} documents, and shows them with

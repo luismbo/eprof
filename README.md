@@ -57,7 +57,11 @@ The manual, `eprof.texi`, describes them all.
 
 ## For programs that make profiles
 
-A profile is a plist, described by `eprof-parse-profile`, shown by
+Any program can write profiles as `.eprof` files, which are lists that are
+easy to write from Lisp, with a summary that can be read as text.  See "File
+format" in the manual, and `demo/write-eprof.lisp` for an example.
+
+To show profiles from Emacs directly, a profile is a plist, described by `eprof-parse-profile`, shown by
 `eprof-show`.  Its backend, an object with methods for the
 `eprof-backend-` generic functions, shows the sources of functions,
 fetches the profile again, and so on.  See "Writing a backend" in the

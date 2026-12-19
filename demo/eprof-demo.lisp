@@ -7,7 +7,7 @@
 ;; This does nothing useful, but its profile has something for each of
 ;; the profile views to show: phases of different work, deep
 ;; recursion, sleeping, garbage collection, and threads that start, wait
-;; for others and end.  eprof-demo.sprof is a profile of it, made by SBCL's
+;; for others and end.  eprof-demo.eprof is a profile of it, made by SBCL's
 ;; sb-sprof in :TIME mode, with the functions CRUNCH, SORT-STUFF,
 ;; HASH-STUFF and HANDLE-REQUEST traced.  Its stacks begin at the function
 ;; of each thread: SBCL's own frames above it were left out, and so were

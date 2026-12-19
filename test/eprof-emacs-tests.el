@@ -113,7 +113,7 @@
 (ert-deftest eprof-emacs-files ()
   "Profiles that Emacs's profiler saved can be opened, and sources shown."
   (let ((file (make-temp-file "eprof" nil ".prof"))
-        (saved (make-temp-file "eprof" nil ".sprof"))
+        (saved (make-temp-file "eprof" nil ".eprof"))
         (diff (make-temp-file "eprof" nil ".prof")))
     (save-window-excursion
       (unwind-protect

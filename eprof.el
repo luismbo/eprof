@@ -1202,6 +1202,8 @@ methods work for any type.")
 (autoload 'eprof-emacs-demo "eprof-emacs-demo" nil t)
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
+(autoload 'eprof-file-insert "eprof-file")
+(autoload 'eprof-file-read-file "eprof-file")
 (autoload 'eprof-firefox-read-file "eprof-firefox")
 (autoload 'eprof-folded-read-file "eprof-folded")
 (autoload 'eprof-perf-read-file "eprof-perf")
@@ -6010,55 +6012,6 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 
 ;;;;; Export and import
 
-(defun eprof--profile-data (profile)
-  "Return PROFILE as a plist, as `eprof-parse-profile' takes it."
-  (let ((stack-ids (make-hash-table :test 'equal))
-        (stacks '()))
-    (cl-flet ((stack-id (stack)
-                (let ((prefix nil))
-                  (cl-loop for f across stack
-                           for key = (cons prefix f)
-                           do (setq prefix
-                                    (or (gethash key stack-ids)
-                                        (progn
-                                          (push (list f prefix) stacks)
-                                          (puthash key (hash-table-count
-                                                        stack-ids)
-                                                   stack-ids)))))
-                  prefix)))
-      (let ((samples (cl-loop for sample across (eprof-profile-samples
-                                                 profile)
-                              collect (list (stack-id (aref sample 0))
-                                            (aref sample 1) (aref sample 2))))
-            (timeline (cl-loop for sample
-                               across (or (eprof-profile-timeline profile)
-                                          [])
-                               collect (list (stack-id (aref sample 0))
-                                             (aref sample 1) (aref sample 2)))))
-        (list :mode (eprof-profile-mode profile)
-              :interval (eprof-profile-interval profile)
-              :threads (append (eprof-profile-threads profile) nil)
-              :functions (append (eprof-profile-functions profile) nil)
-              :stacks (nreverse stacks)
-              :samples samples
-              :timeline timeline
-              :locations (append (eprof-profile-locations profile) nil)
-              :wall-times (append (eprof-profile-wall-times profile) nil)
-              :cpu-times (append (eprof-profile-cpu-times profile) nil)
-              :start-time (eprof-profile-start-time profile)
-              :profiling-start (eprof-profile-profiling-start profile)
-              :profiling-end (eprof-profile-profiling-end profile)
-              :markers (append (eprof-profile-markers profile) nil)
-              :records-markers (eprof-profile-records-markers
-                                profile)
-              :source (eprof-profile-source profile)
-              :product (eprof-profile-product profile)
-              :group-label (eprof-profile-group-label profile)
-              :internal-groups (eprof-profile-internal-groups profile)
-              :hideable (eprof-profile-hideable profile)
-              :case-folded (eprof-profile-case-folded profile)
-              :unit (eprof-profile-unit profile))))))
-
 (defun eprof--report (state &optional limit min-percent)
   "Return a human readable report of what STATE's views show.
 It lists the LIMIT functions with the most self samples, and the call
@@ -6143,9 +6096,10 @@ tree's nodes with at least MIN-PERCENT of the samples."
 
 (defun eprof-export (file)
   "Write the profile to FILE, to load it later or share it.
-The file begins with a report of what the views show, as comments, and
-holds the whole profile, with the views' transforms and filters: load it
-with \\[eprof-find-file].
+It holds the whole profile, without the views' transforms and filters,
+after a summary of it, as comments: load it with \\[eprof-find-file].
+Other programs can write such files too: see Info node `(eprof) File
+format'.
 
 If FILE ends in \".folded\", write instead the stacks the views show, in
 the folded stacks format of flame graph tools (one line per stack:
@@ -6158,8 +6112,8 @@ To open it there directly, use \\[eprof-firefox-profiler].
 If FILE ends in \".speedscope.json\" or \".speedscope.json.gz\", do the
 same in speedscope's format: see \\[eprof-speedscope]."
   (interactive
-   (list (read-file-name "Export profile to (.sprof, .folded or .json): "
-                         nil nil nil "profile.sprof")))
+   (list (read-file-name "Export profile to (.eprof, .folded or .json): "
+                         nil nil nil "profile.eprof")))
   (if (string-match-p "\\.json\\(?:\\.gz\\)?\\'" file)
       (let ((json (if (string-match-p "\\.speedscope\\.json" file)
                       (eprof--speedscope-json (eprof--state))
@@ -6174,118 +6128,44 @@ same in speedscope's format: see \\[eprof-speedscope]."
 (defun eprof--export-text (file)
   "Write the profile, or its folded stacks, to FILE.
 See `eprof-export'."
-  (let* ((state (eprof--state))
-         (profile (eprof-state-profile state)))
-    (unless (string-match-p "\\.folded\\'" file)
+  (let ((state (eprof--state))
+        (folded (string-match-p "\\.folded\\'" file))
+        (coding-system-for-write 'utf-8-unix))
+    (unless folded
       (eprof--fetch-locations state))
     (with-temp-file file
-      (if (string-match-p "\\.folded\\'" file)
+      (if folded
           (insert (eprof--folded-stacks state) "\n")
-        (insert ";;; -*- mode: lisp-data; coding: utf-8 -*-\n"
-                ";;; Statistical profile, exported "
-                (format-time-string "%Y-%m-%d %H:%M")
-                (let ((product (eprof-profile-product profile)))
-                  (if product (format " from %s" product) ""))
-                "\n;;;\n")
-        (dolist (line (split-string (eprof--report state) "\n"))
-          (insert (if (equal line "") ";;;" ";;; ") line "\n"))
-        (insert ";;; Load this profile with M-x eprof-find-file.\n\n")
-        (let ((print-length nil) (print-level nil) (print-circle nil)
-              (data (eprof--profile-data profile)))
-          (insert "(:format 2\n")
-          (cl-loop for (key value) on data by #'cddr
-                   do (insert (format " %S %S\n" key value)))
-          (insert (format " :view %S)\n"
-                          (list :thread (eprof-state-thread state)
-                                :hide (eprof-state-hide state)
-                                :transforms (eprof-state-transforms state)
-                                :filter (eprof-state-filter state)
-                                :ranges
-                                (let ((preview (eprof-state-preview
-                                                state))
-                                      (ranges (eprof-state-ranges state)))
-                                  (if preview (cons preview ranges) ranges))
-                                :inverted (eprof-state-inverted state)))))))
+        (eprof-file-insert state)))
     (message "Exported the profile to %s" file)))
 
-(defun eprof--upgrade-format-1 (data)
-  "Return DATA, a profile saved by an older eprof, in format 2.
-Those profiles all came from SLIME."
-  (let ((view (plist-get data :view)))
-    (append
-     (list :source :slime
-           :product (plist-get data :implementation)
-           :group-label "package"
-           :internal-groups (cons "COMMON-LISP"
-                                  (plist-get data :internal-packages))
-           :hideable '("Swank" . "swank")
-           :case-folded t
-           :functions (mapcar (lambda (function)
-                                (if (eq (nth 2 function) :package)
-                                    (list (nth 0 function) (nth 1 function)
-                                          :group)
-                                  function))
-                              (plist-get data :functions))
-           :view (list :thread (plist-get view :thread)
-                       :hide (plist-get view :hide-swank)
-                       :transforms
-                       (mapcar (lambda (transform)
-                                 (if (eq (car transform) 'collapse-package)
-                                     (cons 'collapse-group (cdr transform))
-                                   transform))
-                               (plist-get view :transforms))
-                       :filter (plist-get view :filter)
-                       :ranges (plist-get view :ranges)
-                       :inverted (plist-get view :inverted)))
-     data)))
-
 (defvar eprof-file-readers
-  '(eprof-emacs-read-file eprof-firefox-read-file eprof-speedscope-read-file
-    eprof-chrome-read-file eprof-perf-read-file eprof-folded-read-file)
-  "Functions that read profiles of other formats, for `eprof-find-file'.
+  '(eprof-file-read-file eprof-emacs-read-file eprof-firefox-read-file
+    eprof-speedscope-read-file eprof-chrome-read-file eprof-perf-read-file eprof-folded-read-file)
+  "Functions that read profiles in files, for `eprof-find-file'.
 Each is called with the name of the file, in a buffer with its
 contents, and returns a profile made by `eprof-parse-profile', or nil
 if the file is not in its format.")
 
-(cl-defun eprof-find-file (file)
+(defun eprof-find-file (file)
   "Load a profile from FILE, and show it.
-FILE may have been written by `eprof-export', or be in one of the
-formats of `eprof-file-readers': the profiles that
-`profiler-report-write-profile' saves, those of the Firefox Profiler
-and speedscope, those and the traces of Chrome and Node.js, the output of
-`perf script', and folded stacks.  The transforms and
-filters of those that `eprof-export' wrote are restored.  As it is not
-in a running program, the disassembly of its functions is not available,
-but their sources may be: see `eprof-view-source'."
+FILE may have been written by `eprof-export' or by another program that
+writes .eprof files, or be in one of the other formats of
+`eprof-file-readers': the profiles that `profiler-report-write-profile'
+saves, those of the Firefox Profiler and speedscope, those and the traces
+of Chrome and Node.js, the output of `perf script', and folded stacks.
+As it is not in a running program, the disassembly of its functions is
+not available, but their sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))
-  (let ((data (with-temp-buffer
-                (insert-file-contents file)
-                (goto-char (point-min))
-                (or (run-hook-with-args-until-success 'eprof-file-readers
-                                                      file)
-                    (progn
-                      (goto-char (point-min))
-                      (ignore-errors (read (current-buffer))))))))
-    (when (eprof-profile-p data)
-      (cl-return-from eprof-find-file
-        (eprof-show data :name (eprof--unique-name
-                                (file-name-nondirectory file)))))
-    (unless (and (consp data) (memql (plist-get data :format) '(1 2)))
+  (let ((profile (with-temp-buffer
+                   (insert-file-contents file)
+                   (goto-char (point-min))
+                   (run-hook-with-args-until-success 'eprof-file-readers
+                                                     file))))
+    (unless profile
       (user-error "%s is not a profile that eprof can read" file))
-    (when (eql (plist-get data :format) 1)
-      (setq data (eprof--upgrade-format-1 data)))
-    (let ((state (eprof--make-state (eprof-parse-profile data)
-                                          nil))
-          (view (plist-get data :view)))
-      (setf (eprof-state-thread state) (plist-get view :thread)
-            (eprof-state-hide state) (plist-get view :hide)
-            (eprof-state-transforms state) (plist-get view :transforms)
-            (eprof-state-filter state) (plist-get view :filter)
-            (eprof-state-ranges state) (plist-get view :ranges)
-            (eprof-state-inverted state) (plist-get view :inverted))
-      (setf (eprof-state-name state)
-            (eprof--unique-name (file-name-nondirectory file)))
-      (eprof--show 'tree state))))
+    (eprof-show profile :name (eprof--unique-name
+                               (file-name-nondirectory file)))))
 
 ;;;;; Firefox Profiler
 ;;;

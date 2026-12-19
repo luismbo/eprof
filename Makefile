@@ -3,7 +3,7 @@ EMACS ?= emacs
 LOAD_PATH ?=
 ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
 	eprof-folded.el eprof-perf.el eprof-import.el eprof-firefox.el \
-	eprof-speedscope.el eprof-chrome.el
+	eprof-speedscope.el eprof-chrome.el eprof-file.el
 ELCS = $(ELS:.el=.elc)
 
 all: compile
@@ -20,6 +20,7 @@ check: compile
 	$(EMACS) -Q --batch -L . $(LOAD_PATH) -L test -l eprof-tests -l eprof-emacs-tests \
 		-l eprof-folded-tests -l eprof-perf-tests -l eprof-firefox-tests \
 		-l eprof-speedscope-tests -l eprof-chrome-tests \
+		-l eprof-file-tests \
 		-f ert-run-tests-batch-and-exit
 
 clean:
@@ -49,4 +50,6 @@ eprof-emacs-demo.elc: eprof-emacs.elc
 
 eprof-demo.elc eprof-folded.elc eprof-perf.elc eprof-import.elc: eprof.elc
 
-eprof-firefox.elc eprof-speedscope.elc eprof-chrome.elc: eprof-import.elc
+eprof-firefox.elc eprof-speedscope.elc eprof-chrome.elc eprof-file.elc: eprof-import.elc
+
+eprof-demo.elc: eprof-file.elc

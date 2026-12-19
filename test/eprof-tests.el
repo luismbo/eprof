@@ -239,12 +239,9 @@ outermost frame."
     (should (equal (eprof--abbreviate "(LAMBDA (X) :IN FOO::BAR)" 15)
                    "(LAMBDA…O::BAR)"))))
 
-(ert-deftest eprof-export-and-load ()
-  "An exported profile starts with a report, and loads back with its
-transforms; folded stacks have one line per stack shown."
-  (let ((eprof--state (eprof--make-state
-                             (eprof-tests--profile) nil))
-        (file (make-temp-file "eprof" nil ".sprof"))
+(ert-deftest eprof-export-folded ()
+  "Folded stacks have one line per stack shown."
+  (let ((eprof--state (eprof--make-state (eprof-tests--profile) nil))
         (folded (make-temp-file "eprof" nil ".folded")))
     (unwind-protect
         (progn
@@ -253,33 +250,13 @@ transforms; folded stacks have one line per stack shown."
                 (list (list 'collapse-group "FOO"
                             (eprof--group-function
                              (eprof--profile) "FOO"))))
-          (eprof-export file)
           (eprof-export folded)
-          (with-temp-buffer
-            (insert-file-contents file)
-            (should (looking-at ";;; -\\*- mode: lisp-data"))
-            (should (search-forward ";;;         8  72.7%        10  90.9%  FOO (package)"
-                                    nil t)))
           (with-temp-buffer
             (insert-file-contents folded)
             (should (equal (sort (split-string (buffer-string) "\n" t) #'string<)
                            '("MAIN;FOO_(package) 1" "MAIN;FOO_(package) 3"
                              "MAIN;FOO_(package) 4"
-                             "MAIN;FOO_(package);BAR::C 2" "MAIN;malloc 1"))))
-          (let ((old eprof--state))
-            (eprof-find-file file)
-            (should-not (eq eprof--state old))
-            (should (equal (eprof-state-transforms eprof--state)
-                           '((collapse-group "FOO" 5))))
-            (should (equal (eprof-tests--stacks
-                            (eprof--samples eprof--state))
-                           (eprof-tests--stacks
-                            (eprof--samples old))))
-            (should (equal (eprof-profile-timeline
-                            (eprof-state-profile eprof--state))
-                           (eprof-profile-timeline
-                            (eprof-state-profile old))))))
-      (delete-file file)
+                             "MAIN;FOO_(package);BAR::C 2" "MAIN;malloc 1")))))
       (delete-file folded)
       (eprof-tests--kill-buffers))))
 
@@ -996,7 +973,7 @@ and kills the buffers of callers and callees."
   "Each profile has one buffer, whose name it keeps across views, and
 loaded profiles get buffers of their own."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))
-        (file (make-temp-file "eprof" nil ".sprof"))
+        (file (make-temp-file "eprof" nil ".eprof"))
         (eprof--side-trees t))
     (save-window-excursion
       (unwind-protect
@@ -1188,7 +1165,7 @@ loaded profiles get buffers of their own."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline t)
         (eprof--side-trees t)
-        (file (make-temp-file "eprof" nil ".sprof")))
+        (file (make-temp-file "eprof" nil ".eprof")))
     (save-window-excursion
       (unwind-protect
           (progn
@@ -1240,16 +1217,7 @@ loaded profiles get buffers of their own."
               (with-current-buffer main
                 (should (= (eprof-node-total eprof--root) 2))
                 (should (string-match-p "all threads · only 0[.0]*–[0-9.]+ ms"
-                                        (eprof--header-line)))
-                ;; The range is exported and loaded.
-                (eprof-export file))
-              (should (equal
-                       (eprof-state-ranges state)
-                       (plist-get (plist-get (with-temp-buffer
-                                               (insert-file-contents file)
-                                               (read (current-buffer)))
-                                             :view)
-                                  :ranges)))
+                                        (eprof--header-line))))
               ;; With no transforms left, Backspace undoes the range.
               (with-current-buffer main
                 (eprof-pop-transform)
@@ -1928,11 +1896,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
          (meta (alist-get 'meta (eprof--firefox-profile
                                  (eprof--make-state profile nil)))))
     (should (= (alist-get 'profilingStartTime meta) 0))
-    (should (= (alist-get 'profilingEndTime meta) 120))
-    ;; It survives saving the profile.
-    (should (equal (eprof--full-range
-                    (eprof-parse-profile (eprof--profile-data profile)))
-                   '(0 . 120000)))))
+    (should (= (alist-get 'profilingEndTime meta) 120))))
 
 (ert-deftest eprof-gc-pauses ()
   "GC pauses are left out of samples' time, and not counted twice."
@@ -2104,16 +2068,6 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
           (set-default 'eprof-chart-markers t)
           (eprof-tests--kill-buffers))))))
 
-(ert-deftest eprof-export-markers ()
-  "Exports keep markers."
-  (let* ((profile (eprof-tests--marked-profile))
-         (again (eprof-parse-profile
-                 (read (format "%S" (eprof--profile-data profile))))))
-    (should (equal (eprof-profile-markers again)
-                   (eprof-profile-markers profile)))
-    (should (eprof-profile-records-markers again))
-    (should (= (length (eprof--pauses again)) 1))))
-
 (ert-deftest eprof-firefox-markers ()
   "The Firefox Profiler gets markers, and no stacks during GC."
   (let* ((state (eprof--make-state (eprof-tests--marked-profile)
@@ -2223,47 +2177,9 @@ can't be fetched again or disassembled."
   "Profiles loaded from files get the backend of their source."
   (let* ((eprof-source-backends
           (list (cons :test (lambda (_) (eprof-tests--make-backend)))))
-         (profile (eprof-parse-profile
-                   (append '(:source :test)
-                           (eprof--profile-data (eprof-tests--profile))))))
+         (profile (eprof-tests--marked-profile :source :test)))
     (should (eprof-tests--backend-p
              (eprof--backend (eprof--make-state profile nil))))))
-
-(ert-deftest eprof-load-format-1 ()
-  "Profiles exported by older versions of slime-fancy-sprof still load."
-  (let ((file (make-temp-file "eprof" nil ".sprof")))
-    (unwind-protect
-        (progn
-          (with-temp-file file
-            (prin1 '(:format 1
-                     :mode :cpu :interval 0.01
-                     :threads ("main")
-                     :functions (("MAIN" "CL-USER" :lisp)
-                                 ("SWANK::LOOP" "SWANK" :lisp)
-                                 ("CL-USER (package)" "CL-USER" :package))
-                     :stacks ((0 nil) (1 0))
-                     :samples ((1 0 3))
-                     :implementation "SBCL 2.5.2"
-                     :internal-packages ("SB-IMPL")
-                     :view (:hide-swank t
-                            :transforms ((collapse-package "CL-USER" 2))))
-                   (current-buffer)))
-          (eprof-find-file file)
-          (let ((profile (eprof--profile)))
-            (should (eq (eprof-profile-source profile) :slime))
-            (should (equal (eprof-profile-product profile) "SBCL 2.5.2"))
-            (should (equal (eprof-profile-internal-groups profile)
-                           '("COMMON-LISP" "SB-IMPL")))
-            (should (equal (eprof-profile-group-label profile) "package"))
-            (should (eq (eprof--function-kind profile 2) :group))
-            (should (eprof-state-hide eprof--state))
-            (should (equal (eprof-state-transforms eprof--state)
-                           '((collapse-group "CL-USER" 2))))
-            ;; Swank's frames are hidden.
-            (should (equal (eprof-tests--stacks (eprof--samples eprof--state))
-                           '(((2) . 3))))))
-      (delete-file file)
-      (eprof-tests--kill-buffers))))
 
 (provide 'eprof-tests)
 
