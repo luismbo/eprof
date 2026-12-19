@@ -20,6 +20,9 @@ make.  For now, they come from:
 
 - Emacs's native profiler;
 - Firefox, samply and others, from files saved by the Firefox Profiler;
+- Chrome and Node.js, from `.cpuprofile` and `.heapprofile` files, and
+  traces in the Trace Event Format, which other programs write too;
+- py-spy, rbspy and others, from files in speedscope's format;
 - Linux's `perf`, from the output of `perf script`;
 - files of folded stacks, which `flamegraph.pl` and similar tools read,
   and many profilers write;
@@ -41,8 +44,8 @@ same work with slow idioms and with fast ones.
 After `M-x profiler-start` and `M-x profiler-stop`, `M-x
 eprof-profiler-report` shows a profile of Emacs.  `M-x eprof-find-file`
 opens a profile saved with `eprof-export` or by Emacs's profiler or the
-Firefox Profiler, the output of `perf script`, or a file of folded stacks.  In the
-views, `?` shows a menu of the commands, and `1` to `7` switch views.
+Firefox Profiler, the output of `perf script`, or any of the others above.
+In the views, `?` shows a menu of the commands, and `1` to `7` switch views.
 The manual, `eprof.texi`, describes them all.
 
 ## For programs that make profiles

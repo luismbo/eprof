@@ -44,31 +44,13 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'url-util)
 (require 'eprof)
+(require 'eprof-import)
 
 (defconst eprof-firefox--version 79
   "The last version of the format that this was written for.")
 
 ;;; Tables
-
-(defun eprof-firefox--parse ()
-  "Return the JSON value at point: objects as alists, arrays as vectors.
-Both null and false are nil."
-  (if (fboundp 'json-parse-buffer)
-      (json-parse-buffer :object-type 'alist :null-object nil
-                         :false-object nil)
-    (require 'json)
-    (defvar json-array-type) (defvar json-object-type) (defvar json-key-type)
-    (defvar json-null) (defvar json-false)
-    (let ((json-array-type 'vector) (json-object-type 'alist)
-          (json-key-type 'symbol) (json-null nil) (json-false nil))
-      (json-read))))
-
-(defun eprof-firefox--ref (column index)
-  "Return the element of COLUMN at INDEX, or nil if either is missing."
-  (and (vectorp column) (integerp index) (< -1 index (length column))
-       (aref column index)))
 
 (defun eprof-firefox--flagged (table name flag)
   "Return the column NAME of TABLE, with nil where it has no value.
@@ -96,19 +78,14 @@ BASE is in milliseconds."
 ;;; Functions
 
 (cl-defstruct (eprof-firefox--builder
+               (:include eprof-import--builder)
                (:constructor eprof-firefox--make-builder)
                (:copier nil))
   "What is known so far of the profile being read.
-FUNCTIONS, LOCATIONS and STACKS are for `eprof-parse-profile', reversed.
-IDS maps what identifies functions to their ids, NAMES is the set of
-names taken, and STACK-IDS maps (PREFIX . FUNCTION) to stack ids.
 KINDS is a vector of the kinds of functions by category, or nil if the
 profile was not made by eprof, and SCRIPTS is non-nil if it has functions
 in JavaScript."
-  functions locations stacks kinds scripts
-  (ids (make-hash-table :test 'equal))
-  (names (make-hash-table :test 'equal))
-  (stack-ids (make-hash-table :test 'equal)))
+  kinds scripts)
 
 (defun eprof-firefox--kinds (meta)
   "Return the kinds of functions of the categories in META, or nil.
@@ -123,17 +100,11 @@ They are known if eprof wrote the profile."
          (not (cl-find nil kinds))
          kinds)))
 
-(defun eprof-firefox--file (name)
-  "Return file NAME, or what it names if it is a file: URL."
-  (if (string-match "\\`file://\\(/.*\\)" name)
-      (url-unhex-string (match-string 1 name))
-    name))
-
 (defun eprof-firefox--kind (builder name script category category-name)
   "Return the kind of function NAME, for BUILDER.
 SCRIPT is non-nil if it is in JavaScript."
   (cond ((eprof-firefox--builder-kinds builder)
-         (or (eprof-firefox--ref (eprof-firefox--builder-kinds builder)
+         (or (eprof-import--ref (eprof-firefox--builder-kinds builder)
                                  category)
              :unknown))
         (script :code)
@@ -142,31 +113,6 @@ SCRIPT is non-nil if it is in JavaScript."
         ;; Set apart what runs the scripts.
         ((eprof-firefox--builder-scripts builder) :foreign)
         (t :code)))
-
-(defun eprof-firefox--add-function (builder name group file line kind)
-  "Return the id in BUILDER of a function, adding it if it is new."
-  (let* ((ids (eprof-firefox--builder-ids builder))
-         (names (eprof-firefox--builder-names builder))
-         (key (list name group file line)))
-    (or (gethash key ids)
-        (let ((unique name)
-              (place (cond (file (format "%s%s" (file-name-nondirectory file)
-                                         (if line (format ":%d" line) "")))
-                           (group)))
-              (n 1))
-          ;; The views tell functions apart by name.
-          (when (and place (gethash unique names))
-            (setq unique (format "%s (%s)" name place)))
-          (while (gethash unique names)
-            (setq n (1+ n)
-                  unique (format "%s <%d>" name n)))
-          (puthash unique t names)
-          (push (list unique group kind)
-                (eprof-firefox--builder-functions builder))
-          (push (and file (append (list :file (eprof-firefox--file file))
-                                  (and line (list :line line))))
-                (eprof-firefox--builder-locations builder))
-          (puthash key (hash-table-count ids) ids)))))
 
 (defun eprof-firefox--stack-mapper (builder tables strings meta)
   "Return a function from indices in the stack table of TABLES to stack ids.
@@ -196,8 +142,7 @@ META the profile's.  The stacks go to BUILDER as they are asked for."
                                            (alist-get 'name category))
                                  (alist-get 'categories meta)))
          (functions (make-vector (length names) nil))
-         (stacks (make-vector (length stack-frames) nil))
-         (stack-ids (eprof-firefox--builder-stack-ids builder)))
+         (stacks (make-vector (length stack-frames) nil)))
     (when (cl-find-if #'identity scripts)
       (setf (eprof-firefox--builder-scripts builder) t))
     (cl-labels
@@ -209,37 +154,34 @@ META the profile's.  The stacks go to BUILDER as they are asked for."
          (function-id (frame)
            (let ((func (aref frame-funcs frame)))
              (or (aref functions func)
-                 (let ((name (or (eprof-firefox--ref strings (aref names func))
+                 (let ((name (or (eprof-import--ref strings (aref names func))
                                  "[unknown]"))
-                       (category (eprof-firefox--ref categories frame))
-                       (file (eprof-firefox--ref
+                       (category (eprof-import--ref categories frame))
+                       (file (eprof-import--ref
                               strings
                               (if func-sources
-                                  (eprof-firefox--ref
+                                  (eprof-import--ref
                                    sources (aref func-sources func))
-                                (eprof-firefox--ref files func)))))
+                                (eprof-import--ref files func)))))
                    (aset functions func
-                         (eprof-firefox--add-function
+                         (eprof-import--add-function
                           builder name
-                          (eprof-firefox--ref
-                           strings (eprof-firefox--ref
+                          (eprof-import--ref
+                           strings (eprof-import--ref
                                     resources
-                                    (eprof-firefox--ref func-resources func)))
+                                    (eprof-import--ref func-resources func)))
                           (and (not (equal file "")) file)
-                          (eprof-firefox--ref lines func)
+                          (eprof-import--ref lines func)
                           (eprof-firefox--kind
-                           builder name (eprof-firefox--ref scripts func)
+                           builder name (eprof-import--ref scripts func)
                            category
-                           (eprof-firefox--ref category-names category))))))))
+                           (eprof-import--ref category-names category))))))))
          (new-id (stack)
-           (let ((key (cons (let ((prefix (prefix stack)))
-                              (and prefix (aref stacks prefix)))
-                            (function-id (aref stack-frames stack)))))
-             (or (gethash key stack-ids)
-                 (progn
-                   (push (list (cdr key) (car key))
-                         (eprof-firefox--builder-stacks builder))
-                   (puthash key (hash-table-count stack-ids) stack-ids))))))
+           (eprof-import--add-stack
+            builder
+            (let ((prefix (prefix stack)))
+              (and prefix (aref stacks prefix)))
+            (function-id (aref stack-frames stack)))))
       (lambda (stack)
         (let ((todo '()) (next stack))
           ;; Its callers come first.
@@ -258,7 +200,7 @@ STRINGS are those that some formats refer to."
   (cond ((and (integerp value)
               (member format '("unique-string" "flow-id"
                                "terminating-flow-id")))
-         (or (eprof-firefox--ref strings value) ""))
+         (or (eprof-import--ref strings value) ""))
         ((and (numberp value) (equal format "bytes"))
          (eprof--format-bytes value))
         ((and (numberp value) (member format '("duration" "time" "milliseconds")))
@@ -324,16 +266,16 @@ profile: GCs then stopped every thread."
          (markers '()))
     (cl-flet ((time (ms) (and ms (max 0 (round (* 1000 (- ms base)))))))
       (dotimes (i (length names))
-        (let* ((data (eprof-firefox--ref datas i))
-               (name (or (eprof-firefox--ref strings (aref names i)) "?"))
+        (let* ((data (eprof-import--ref datas i))
+               (name (or (eprof-import--ref strings (aref names i)) "?"))
                ;; Before version 29, only data could have an end.
                (phase (cond (phases (aref phases i))
                             ((alist-get 'endTime data) 1)
                             (t 0)))
                (start (time (or (and (null phases) (alist-get 'startTime data))
-                                (eprof-firefox--ref starts i))))
+                                (eprof-import--ref starts i))))
                (end (time (if phases
-                              (eprof-firefox--ref ends i)
+                              (eprof-import--ref ends i)
                             (alist-get 'endTime data))))
                (type (alist-get 'type data))
                (gc (and own (equal type "GC")))
@@ -438,7 +380,7 @@ between the samples of each thread, if they are known."
          (base (cl-loop
                 for thread in threads
                 for samples = (alist-get 'samples thread)
-                for first = (eprof-firefox--ref
+                for first = (eprof-import--ref
                              (or (alist-get 'time samples)
                                  (alist-get 'timeDeltas samples))
                              0)
@@ -480,8 +422,8 @@ between the samples of each thread, if they are known."
        (cl-loop
         for stack across (or (alist-get 'stack samples) [])
         for i from 0
-        for time = (eprof-firefox--ref times i)
-        for delta = (eprof-firefox--ref deltas i)
+        for time = (eprof-import--ref times i)
+        for delta = (eprof-import--ref deltas i)
         for weight = (if weights (or (aref weights i) 0) 1)
         do
         (when delta (cl-incf cpu (* cpu-scale delta)))
@@ -557,7 +499,7 @@ Return nil if it is something else: see `eprof-file-readers'."
   (goto-char (point-min))
   (skip-chars-forward " \t\r\n")
   (when (eq (char-after) ?{)
-    (let* ((json (ignore-errors (eprof-firefox--parse)))
+    (let* ((json (eprof-import--json))
            (meta (and (consp json) (alist-get 'meta json)))
            (meta (and (consp meta) meta))
            (threads (and meta (alist-get 'threads json)))

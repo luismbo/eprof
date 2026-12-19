@@ -78,8 +78,9 @@ fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
 @item
 Emacs itself, through its native profiler.  @xref{Profiling Emacs};
 @item
-files saved by eprof or the Firefox Profiler, the output of Linux's
-@command{perf}, or folded stacks.  @xref{Profile files}.
+files saved by eprof, the Firefox Profiler, speedscope, Chrome or
+Node.js, the output of Linux's @command{perf}, or folded stacks.
+@xref{Profile files}.
 @end itemize
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
@@ -433,9 +434,9 @@ background a little toward the foreground, which suits any theme.
 Open a profile, and show its call tree.  It can be one saved with
 @code{eprof-export}, which comes with its transforms and filters, and
 whose functions' sources are where they were when it was saved, one
-saved by Emacs's profiler (@pxref{Profiling Emacs}) or by the Firefox
-Profiler, the output of @command{perf script}, or a file of folded
-stacks, as described below.
+saved by Emacs's profiler (@pxref{Profiling Emacs}), the Firefox
+Profiler, speedscope, Chrome or Node.js, the output of @command{perf
+script}, or a file of folded stacks, as described below.
 @kbditem{E, eprof-export}
 Save the profile to a file, after a report of what the views show, as
 comments.  It keeps the source locations of the functions, for viewing
@@ -459,6 +460,32 @@ in another format: open them there, and save them.
 
 The profiles that eprof saves with a name ending in @file{.json} can be
 opened too, but @file{.sprof} files keep more, such as the transforms.
+
+@cindex Chrome
+@cindex Node.js
+@cindex Trace Event Format
+Node.js writes a CPU profile, a @file{.cpuprofile} file, when run with
+@option{--cpu-prof}, and one of the memory in use, by where it was
+allocated, with @option{--heap-prof}.  Chrome's developer tools save what
+their Performance panel recorded as a trace, in the Trace Event Format.
+eprof shows the threads of a trace that have a CPU profile, with their
+other events as markers.  If there is none, as in those of
+@command{clang -ftime-trace}, it shows how long events lasted as if they
+were function calls.
+
+In these profiles, @samp{(program)} is native code, and idle time is left
+out.  Functions are grouped by file or, for those in
+@file{node_modules}, by package.
+
+@cindex speedscope, opening its files
+Files in speedscope's format, such as those that py-spy writes with
+@option{--format speedscope}, show each of their profiles as a thread.
+
+@cindex samples, made up
+Some traces and speedscope files have the start and end of each call,
+rather than samples.  eprof makes up regular samples from them, usually
+5000 to 10000 for the busiest thread, so very short calls may be missing,
+and the sample counts are not the number of calls.
 
 @cindex perf
 To see a profile made by Linux's @command{perf}, save what
