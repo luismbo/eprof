@@ -31,7 +31,8 @@
 ;; searches and time ranges apply to every view at once.
 ;;
 ;; Profiles come from elsewhere: from a Lisp, through SLIME's
-;; slime-sprof contrib, or from files.  A program that makes
+;; slime-sprof contrib, from Emacs's native profiler (see
+;; `eprof-profiler-report'), or from files.  A program that makes
 ;; profiles calls `eprof-show' with one, made by `eprof-parse-profile'
 ;; from a plist, and a backend (see `eprof-backend') that knows how to
 ;; show the sources of its functions, fetch it again, and so on.
@@ -281,18 +282,20 @@ runtime, rather than of the code being profiled.  HIDEABLE is nil, or
 (LABEL . REGEXP): the frames of the groups that match REGEXP, such as
 those of the profiler itself, can be hidden, and LABEL names them.  CASE-FOLDED is non-nil if the names of
 functions of the program's own kinds can be shown in lower case: see
-`eprof-downcase-names'."
+`eprof-downcase-names'.  UNIT is what the samples' counts are:
+`samples', or `bytes' for memory profiles whose counts are the bytes
+allocated."
   mode interval threads functions samples timeline names groups locations
   wall-times cpu-times start-time product internal-groups
   markers records-markers
-  source (group-label "group") hideable case-folded)
+  source (group-label "group") hideable case-folded (unit 'samples))
 
 (defun eprof-parse-profile (data)
   "Make a `eprof-profile' from DATA, a plist.
 Its keys are :mode, :interval, :threads, :functions, :stacks, :samples,
 :timeline, :wall-times, :cpu-times, :start-time, :markers,
 :records-markers, :locations, :source, :product, :group-label,
-:internal-groups, :hideable and :case-folded.  All but :functions,
+:internal-groups, :hideable, :case-folded and :unit.  All but :functions,
 :stacks and :samples are optional.
 
 :mode is `:cpu', `:time' or `:alloc', and :interval the sampling
@@ -354,7 +357,8 @@ unfinished, and DATA is a plist.  The other keys are as in
        :group-label (or (plist-get data :group-label) "group")
        :internal-groups (plist-get data :internal-groups)
        :hideable (plist-get data :hideable)
-       :case-folded (plist-get data :case-folded)))))
+       :case-folded (plist-get data :case-folded)
+       :unit (or (plist-get data :unit) 'samples)))))
 
 (defun eprof--function-name (profile id)
   (car (aref (eprof-profile-functions profile) id)))
@@ -396,8 +400,21 @@ See `eprof-downcase-names'."
 
 (defun eprof--own-kind-p (kind)
   "Return non-nil if functions of KIND are the program's own code.
-That is, they are not native code, unknown, or collapsed groups."
-  (not (memq kind '(:foreign :assembly :unknown :group))))
+That is, they are not native code, garbage collection, unknown, or
+collapsed groups."
+  (not (memq kind '(:foreign :assembly :gc :unknown :group))))
+
+(defun eprof--count-text (profile count)
+  "Return COUNT, a count of PROFILE's samples, as text with its unit."
+  (if (eq (eprof-profile-unit profile) 'bytes)
+      (eprof--format-bytes count)
+    (format "%d samples" count)))
+
+(defun eprof--format-count (profile count)
+  "Return COUNT, a count of PROFILE's samples, as text for a column."
+  (if (eq (eprof-profile-unit profile) 'bytes)
+      (eprof--format-bytes count)
+    (number-to-string count)))
 
 (defun eprof--group-function (profile group)
   "Return the id of the pseudo-function standing for GROUP.
@@ -1163,7 +1180,11 @@ of the generic functions `eprof-backend-fetch',
 `eprof-backend-file-lines' and `eprof-backend-help'.  The default
 methods work for any type.")
 
-(defvar eprof-source-backends '()
+(autoload 'eprof-emacs-file-backend "eprof-emacs")
+(autoload 'eprof-emacs-read-file "eprof-emacs")
+(autoload 'eprof-profiler-report "eprof-emacs" nil t)
+
+(defvar eprof-source-backends '((:emacs . eprof-emacs-file-backend))
   "Alist of (SOURCE . FUNCTION), to find the backends of saved profiles.
 SOURCE is the keyword in a profile's source slot, and FUNCTION is called
 with a profile loaded from a file to return its backend.")
@@ -1567,8 +1588,10 @@ THREAD is nil for all of them."
          (counts (eprof--thread-counts profile)))
     (cons (cons "All threads" nil)
           (cl-loop for i below (length threads)
-                   collect (cons (format "%d: %s (%d samples)" i
-                                         (aref threads i) (aref counts i))
+                   collect (cons (format "%d: %s (%s)" i
+                                         (aref threads i)
+                                         (eprof--count-text
+                                          profile (aref counts i)))
                                  i)))))
 
 (defun eprof--set-thread (thread)
@@ -2648,11 +2671,13 @@ It fits its total sample count, and the column titles."
   (let ((profile (or profile (eprof--profile))))
     (or (gethash profile eprof--count-widths)
         (puthash profile
-                 (max 5 (length (number-to-string
-                                 (cl-loop for sample
-                                          across (eprof-profile-samples
-                                                  profile)
-                                          sum (aref sample 2)))))
+                 (if (eq (eprof-profile-unit profile) 'bytes)
+                     (length "999.9 MB")
+                   (max 5 (length (number-to-string
+                                   (cl-loop for sample
+                                            across (eprof-profile-samples
+                                                    profile)
+                                            sum (aref sample 2))))))
                  eprof--count-widths))))
 
 (defun eprof--tree-columns ()
@@ -2943,9 +2968,11 @@ Return their keys, in tree order."
          (face (eprof--name-face profile f)))
     (insert (propertize
              (format columns
-                     count
+                     (eprof--format-count profile count)
                      (format "%5.1f%%" (eprof--percent count total))
-                     (if show-self (eprof-node-self node) ""))
+                     (if show-self
+                         (eprof--format-count profile (eprof-node-self node))
+                       ""))
              'face 'eprof-number-face)
             (if (< depth eprof--tree-shift)
                 (propertize "‹" 'face 'shadow)
@@ -3418,7 +3445,10 @@ frames that do not match the search, if any, are grey."
      :buffer (current-buffer)
      :display nil
      :sort (not chart)
-     :unit (if chart #'eprof--format-time "samples")
+     :unit (cond (chart #'eprof--format-time)
+                 ((eq (eprof-profile-unit (eprof--profile)) 'bytes)
+                  #'eprof--format-bytes)
+                 (t "samples"))
      :title (pcase view
               (`flamegraph
                (concat (eprof--header-menu "Flame graph" 'view) " · "
@@ -3632,8 +3662,9 @@ Interactively, describe the function at point."
                                         (and node
                                              (eprof-node-children node)))
                          repeat 10
-                         do (insert (format "  %9d %6.1f%%  "
-                                            (eprof-node-total child)
+                         do (insert (format "  %9s %6.1f%%  "
+                                            (eprof--format-count
+                                             profile (eprof-node-total child))
                                             (eprof--percent
                                              (eprof-node-total child)
                                              (max 1 total))))
@@ -3658,9 +3689,11 @@ Interactively, describe the function at point."
                           (substring (symbol-name
                                       (eprof--function-kind profile f))
                                      1)))
-          (insert (format "Total: %d samples (%.1f%%)\nSelf:  %d samples (%.1f%%)\n"
-                          total (eprof--percent total grand-total)
-                          self (eprof--percent self grand-total)))
+          (insert (format "Total: %s (%.1f%%)\nSelf:  %s (%.1f%%)\n"
+                          (eprof--count-text profile total)
+                          (eprof--percent total grand-total)
+                          (eprof--count-text profile self)
+                          (eprof--percent self grand-total)))
           (when (or (eprof-state-transforms state)
                     (eprof--range state))
             (insert (if (eprof-state-transforms state)
@@ -3766,10 +3799,10 @@ The transforms of the call tree apply to the function at point too.
             (face (eprof--name-face profile f)))
         (insert (propertize
                  (format columns
-                         (aref self f)
+                         (eprof--format-count profile (aref self f))
                          (format "%5.1f%%" (eprof--percent (aref self f)
                                                                  grand-total))
-                         (aref total f)
+                         (eprof--format-count profile (aref total f))
                          (format "%5.1f%%" (eprof--percent (aref total f)
                                                                  grand-total)))
                  'face 'eprof-number-face)
@@ -6002,7 +6035,8 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
               :group-label (eprof-profile-group-label profile)
               :internal-groups (eprof-profile-internal-groups profile)
               :hideable (eprof-profile-hideable profile)
-              :case-folded (eprof-profile-case-folded profile))))))
+              :case-folded (eprof-profile-case-folded profile)
+              :unit (eprof-profile-unit profile))))))
 
 (defun eprof--report (state &optional limit min-percent)
   "Return a human readable report of what STATE's views show.
@@ -6021,14 +6055,17 @@ tree's nodes with at least MIN-PERCENT of the samples."
                              when (> (aref total f) 0) collect f)
                     (lambda (a b) (> (aref self a) (aref self b))))))
     (with-temp-buffer
-      (insert (format "Mode: %s, sampling every %s s, %d samples shown\n"
+      (insert (format "Mode: %s, %s, %s shown\n"
                       (upcase
                        (substring (symbol-name (or (eprof-profile-mode
                                                    profile)
                                                   :cpu))
                                  1))
-                      (eprof-profile-interval profile)
-                      grand-total)
+                      (if (eprof-profile-interval profile)
+                          (format "sampling every %s s"
+                                  (eprof-profile-interval profile))
+                        "interval unknown")
+                      (eprof--count-text profile grand-total))
               (format "Shown: %s\n\n" (substring-no-properties
                                        (eprof--breadcrumbs state))))
       (insert "Functions with the most self samples:\n\n"
@@ -6036,11 +6073,11 @@ tree's nodes with at least MIN-PERCENT of the samples."
                       "Self" "%" "Total" "%" "Function"))
       (cl-loop for f in ids
                repeat limit
-               do (insert (format "%9d %5.1f%% %9d %5.1f%%  %s\n"
-                                  (aref self f)
+               do (insert (format "%9s %5.1f%% %9s %5.1f%%  %s\n"
+                                  (eprof--format-count profile (aref self f))
                                   (eprof--percent (aref self f)
                                                         grand-total)
-                                  (aref total f)
+                                  (eprof--format-count profile (aref total f))
                                   (eprof--percent (aref total f)
                                                         grand-total)
                                   (eprof--function-name profile f))))
@@ -6054,11 +6091,13 @@ tree's nodes with at least MIN-PERCENT of the samples."
         (while todo
           (let* ((item (pop todo)) (node (car item)) (depth (cdr item)))
             (when (>= (eprof-node-total node) limit)
-              (insert (format "%9d %5.1f%% %9d  %s%s\n"
-                              (eprof-node-total node)
+              (insert (format "%9s %5.1f%% %9s  %s%s\n"
+                              (eprof--format-count profile
+                                                   (eprof-node-total node))
                               (eprof--percent (eprof-node-total node)
                                                     grand-total)
-                              (eprof-node-self node)
+                              (eprof--format-count profile
+                                                   (eprof-node-self node))
                               (make-string (* 2 depth) ?\s)
                               (eprof--function-name
                                profile (eprof-node-func node))))
@@ -6174,18 +6213,35 @@ Those profiles all came from SLIME."
                        :inverted (plist-get view :inverted)))
      data)))
 
-(defun eprof-find-file (file)
-  "Load a profile written by `eprof-export' from FILE, and show it.
-Its transforms and filters are restored.  As it is not in a running
+(defvar eprof-file-readers '(eprof-emacs-read-file)
+  "Functions that read profiles of other formats, for `eprof-find-file'.
+Each is called with the name of the file, in a buffer with its
+contents, and returns a profile made by `eprof-parse-profile', or nil
+if the file is not in its format.")
+
+(cl-defun eprof-find-file (file)
+  "Load a profile from FILE, and show it.
+FILE may have been written by `eprof-export', or be in one of the
+formats of `eprof-file-readers', such as the profiles that
+`profiler-report-write-profile' saves.  The transforms and filters of
+those that `eprof-export' wrote are restored.  As it is not in a running
 program, the disassembly of its functions is not available, but their
 sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))
   (let ((data (with-temp-buffer
                 (insert-file-contents file)
                 (goto-char (point-min))
-                (read (current-buffer)))))
+                (or (run-hook-with-args-until-success 'eprof-file-readers
+                                                      file)
+                    (progn
+                      (goto-char (point-min))
+                      (ignore-errors (read (current-buffer))))))))
+    (when (eprof-profile-p data)
+      (cl-return-from eprof-find-file
+        (eprof-show data :name (eprof--unique-name
+                                (file-name-nondirectory file)))))
     (unless (and (consp data) (memql (plist-get data :format) '(1 2)))
-      (user-error "%s is not an exported profile" file))
+      (user-error "%s is not a profile that eprof can read" file))
     (when (eql (plist-get data :format) 1)
       (setq data (eprof--upgrade-format-1 data)))
     (let ((state (eprof--make-state (eprof-parse-profile data)
@@ -6221,6 +6277,7 @@ sends it nowhere unless told to upload it."
     (:foreign "Foreign" "purple")
     (:assembly "Assembly" "lightblue")
     (:gc "GC" "orange")
+    (:elisp "Emacs Lisp" "yellow")
     (:unknown "Other" "grey"))
   "The categories of the kinds of functions: (KIND NAME COLOR).
 Functions of kinds that are not here are in the last one.  Programs that
@@ -6323,9 +6380,11 @@ one, whatever ran before the GC would seem to last as long as it did."
 (defun eprof--firefox-samples (profile)
   "Return the samples of each thread of PROFILE, one by one.
 The result is a vector, indexed by thread, of lists of (STACK TIME
-CPU-TIME) in the order they were taken; times are in microseconds.  If
-the profiler did not record when they were taken, pretend that each thread was
-sampled at regular intervals, with equal stacks together."
+CPU-TIME WEIGHT) in the order they were taken; times are in
+microseconds.  If the profiler did not record when they were taken,
+pretend that each thread was sampled at regular intervals, with equal
+stacks together.  WEIGHT is nil, but for profiles whose counts are
+bytes, where each stack is one sample, weighing its count."
   (let* ((timeline (eprof-profile-timeline profile))
          (wall-times (and timeline (eprof-profile-wall-times profile)))
          (cpu-times (and wall-times (eprof-profile-cpu-times profile)))
@@ -6337,6 +6396,13 @@ sampled at regular intervals, with equal stacks together."
     (cl-loop
      for sample across (or timeline (eprof-profile-samples profile))
      for thread = (aref sample 1)
+     if (eq (eprof-profile-unit profile) 'bytes)
+     do (let ((last (aref previous thread)))
+          (aset previous thread (if last (+ last interval) 0))
+          (push (list (aref sample 0) (aref previous thread) nil
+                      (aref sample 2))
+                (aref threads thread)))
+     else
      do (dotimes (_ (aref sample 2))
           (let ((last (aref previous thread))
                 (time (and wall-times (aref wall-times i))))
@@ -6476,8 +6542,11 @@ thread's markers."
               (time . ,(vconcat (mapcar (lambda (sample)
                                           (/ (nth 1 sample) 1000.0))
                                         samples)))
-              (weight . :null)
-              (weightType . "samples")
+              ,@(if (eq (eprof-profile-unit profile) 'bytes)
+                    `((weight . ,(vconcat (mapcar #'cl-fourth samples)))
+                      (weightType . "bytes"))
+                  '((weight . :null)
+                    (weightType . "samples")))
               ,@(when (cl-some #'cl-third samples)
                   `((threadCPUDelta
                      . ,(vconcat

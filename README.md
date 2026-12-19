@@ -16,9 +16,11 @@ ranges apply to every view at once.  Profiles can be saved, with what the
 views show, and opened in the Firefox Profiler.
 
 eprof does not profile programs: it shows the profiles that profilers
-make.  For now, they come from Common Lisp, through SLIME's
-`slime-sprof` contrib, which fetches the profiles of SBCL's
-`sb-sprof`.
+make.  For now, they come from:
+
+- Emacs's native profiler;
+- Common Lisp, through SLIME's `slime-sprof` contrib, which fetches the
+  profiles of SBCL's `sb-sprof`.
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
 work in Emacs 27.1 and later.  They are drawn by a copy of
@@ -27,7 +29,9 @@ in `eprof-flamegraph.el`.
 
 ## Using it
 
-`M-x eprof-find-file` opens a profile saved with `eprof-export`.  In the
+After `M-x profiler-start` and `M-x profiler-stop`, `M-x
+eprof-profiler-report` shows a profile of Emacs.  `M-x eprof-find-file`
+opens a profile saved with `eprof-export` or by Emacs's profiler.  In the
 views, `?` shows a menu of the commands, and `1` to `7` switch views.
 The manual, `eprof.texi`, describes them all.
 

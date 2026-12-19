@@ -71,11 +71,46 @@ make.  They come from:
 a Common Lisp, through SLIME's @code{slime-sprof} contrib, which
 fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
 @item
+Emacs itself, through its native profiler.  @xref{Profiling Emacs};
+@item
 files saved by eprof.  @xref{Profile files}.
 @end itemize
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
 work in Emacs 27.1 and later.
+
+@menu
+* Profiling Emacs::     Profiles of Emacs's native profiler.
+@end menu
+
+@node Profiling Emacs
+@section Profiling Emacs
+
+Start Emacs's native profiler with @kbd{M-x profiler-start}, and stop it
+with @kbd{M-x profiler-stop}.  @xref{Profiling,,, elisp, The Emacs Lisp
+Reference Manual}.
+
+@table @kbd
+@cmditem{eprof-profiler-report}
+Show the profile, as @code{profiler-report} does.  If both CPU and memory
+were profiled, this shows the CPU profile; with a prefix argument, it
+asks which to show.  If the profiler is still running, this shows what it
+recorded since the last report, and @kbd{G} in the views, what it
+recorded since then.
+@end table
+
+@code{eprof-find-file} opens the profiles that
+@code{profiler-report-write-profile} saves.
+
+CPU profiles count samples, and memory profiles the bytes allocated.
+Functions are grouped by library, for @kbd{C}.  As the profiler does not
+record when it takes samples, nor markers, there is no stack chart or
+timeline, and the marker views are empty.
+
+The profiler only keeps the innermost 16 frames of each stack, or
+@code{profiler-max-stack-depth}, where Emacs has that variable.  The
+others are guessed from other stacks, as @code{profiler-report} does, and
+those not found are shown as a function named @samp{@dots{}}.
 
 @node Views
 @chapter Views
@@ -364,9 +399,10 @@ background a little toward the foreground, which suits any theme.
 
 @table @kbd
 @cmditem{eprof-find-file}
-Open a profile saved with @code{eprof-export}, with its transforms and
-filters, and show its call tree.  Its functions' sources are where they
-were when it was saved.
+Open a profile, and show its call tree.  It can be one saved with
+@code{eprof-export}, which comes with its transforms and filters, and
+whose functions' sources are where they were when it was saved, or one
+saved by Emacs's profiler.  @xref{Profiling Emacs}.
 @kbditem{E, eprof-export}
 Save the profile to a file, after a report of what the views show, as
 comments.  It keeps the source locations of the functions, for viewing
