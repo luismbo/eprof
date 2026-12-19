@@ -490,6 +490,37 @@ function names, outermost first."
         (mapc (lambda (server) (delete-process (cdr server))) eprof--servers)
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-demo ()
+  "The recorded demo has something for every view, and its sources."
+  (require 'eprof-demo)
+  (let ((eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (eprof-demo)
+            (with-current-buffer "*eprof: demo*"
+              (let ((profile (eprof--profile)))
+                (should (eprof--times-known-p profile))
+                (should (eql (eprof-state-thread eprof--state) 0))
+                (should (equal (append (eprof-profile-threads profile) nil)
+                               '("main" "server" "consumer")))
+                (dolist (kind '(:gc :user :trace))
+                  (should (cl-find kind (eprof-profile-markers profile)
+                                   :key (lambda (m) (elt m 0)))))
+                ;; Each of the program's functions has a source.
+                (cl-loop for (name group) across (eprof-profile-functions
+                                                  profile)
+                         for location across (eprof-profile-locations profile)
+                         do (should (eq (equal group "SPROF-DEMO")
+                                        (and location t))))
+                (eprof-backend-show-source
+                 (eprof--backend eprof--state) profile
+                 (gethash "SPROF-DEMO::FIB" (eprof-profile-names profile)))
+                (should (looking-at-p "(defun fib ")))))
+        (when (get-file-buffer "eprof-demo.lisp")
+          (kill-buffer (get-file-buffer "eprof-demo.lisp")))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-menus ()
   "The transient menus can be defined."
   (when (require 'transient nil t)

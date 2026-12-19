@@ -1,4 +1,4 @@
-;;; eprof-demo.el --- Slow and fast Emacs Lisp, to profile  -*- lexical-binding: t; -*-
+;;; eprof-demo.el --- A recorded profile to explore  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Luís Oliveira
 
@@ -17,177 +17,86 @@
 
 ;;; Commentary:
 
-;; `M-x eprof-demo' profiles this, and shows the profile.
+;; `M-x eprof-demo' shows demo/eprof-demo.sprof, a profile of the Common Lisp
+;; program in demo/eprof-demo.lisp.  It was recorded with a version of SBCL's
+;; profiler that keeps the time of each sample, and markers, so all of the
+;; views have something to show.  Nothing is run.
 ;;
-;; The program makes an index of the symbols in an Emacs Lisp file: how
-;; often each is used, and on which line it first appears.  It does so
-;; twice, with the same result: `eprof-demo-slow-index' has performance
-;; problems that are common in Emacs Lisp, and `eprof-demo-fast-index'
-;; has the usual solutions.  Their steps correspond:
+;; Some things to try:
 ;;
-;;   slow                           fast
-;;   `line-number-at-pos' at each   Count lines from the last match
-;;     match, from the start          only
-;;   `nth' of each index of a list  `dolist'
-;;   `assoc' in a long alist        `gethash'
-;;   `concat' in a loop             `insert' in a temporary buffer
+;; - In the stack chart, `4', follow the "main" thread's phases: "warm up",
+;;   "crunch numbers", "hash and recurse" and so on are markers.
+;; - The demo starts with the "main" thread: choose another, or all of them,
+;;   with `T'.
+;; - In the timeline, select the time that "server" works on one request,
+;;   and see what it did in the call tree.  It mostly sleeps.
+;; - In the marker table, `7', compare the garbage collections, and find the
+;;   calls of HANDLE-REQUEST that were left with a non-local exit.
+;; - In the flame graph, `2', FIB is a tower: collapse its recursion with
+;;   `x r'.  Do it to DEEP-WALK too.
+;; - Show the source of a function of the program with `v'.
 ;;
-;; Then, `eprof-demo-fontify' highlights some code, as an example of where
-;; time goes in Emacs's own Lisp.
-;;
-;; Some things to try in the profile:
-;;
-;; - In the call tree, compare the steps of the two versions.
-;; - Invert the call tree, or sort the function list by self time, to see
-;;   which functions the time is spent in, whoever calls them.
-;; - Look at `eprof-demo-slow-count', whose own code takes most of its
-;;   time: some functions, such as `nth', are part of the byte-code, and
-;;   their time is that of the function that uses them.
-;; - Look at "Automatic GC": garbage collection is the price of
-;;   allocating memory.  To see who allocates it, see the memory profile,
-;;   with `C-u M-x eprof-profiler-report': it is mostly
-;;   `eprof-demo-slow-render', which hardly shows in the CPU profile.
+;; `M-x eprof-emacs-demo' profiles an Emacs Lisp program instead.
 
 ;;; Code:
 
 (require 'cl-lib)
-(require 'eprof-emacs)
+(require 'eprof)
 
-(defconst eprof-demo--symbol-regexp "\\_<[a-z][a-z0-9-]+\\_>"
-  "Matches the symbols to index.")
+(defconst eprof-demo--directory
+  (expand-file-name "demo" (file-name-directory
+                            (or load-file-name buffer-file-name
+                                (locate-library "eprof-demo"))))
+  "Where the demo's profile and program are.")
 
-;;; The slow version
+(defun eprof-demo--locations (functions)
+  "Return the source locations of FUNCTIONS, for those of the demo program.
+FUNCTIONS are as `eprof-parse-profile' takes them."
+  (let ((file (expand-file-name "eprof-demo.lisp" eprof-demo--directory)))
+    (when (file-exists-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (cl-loop
+         with case-fold-search = t
+         for (name) in functions
+         collect (and (string-match "\\`SPROF-DEMO::?\\([^ ]+\\)\\'" name)
+                      (progn
+                        (goto-char (point-min))
+                        (re-search-forward
+                         (format "^(defun %s " (regexp-quote
+                                                (match-string 1 name)))
+                         nil t))
+                      (list :file file :line (line-number-at-pos))))))))
 
-(defun eprof-demo-slow-scan ()
-  "Return the (SYMBOL . LINE) of each symbol in the buffer, in order."
-  (let ((found '()))
-    (goto-char (point-min))
-    (while (re-search-forward eprof-demo--symbol-regexp nil t)
-      ;; This takes longer the further it gets.
-      (push (cons (match-string-no-properties 0) (line-number-at-pos))
-            found))
-    (nreverse found)))
-
-(defun eprof-demo-slow-count (found)
-  "Return a list of (SYMBOL COUNT LINE) for FOUND, a list of (SYMBOL . LINE)."
-  (let ((entries '()))
-    (dotimes (i (length found))
-      ;; `nth' walks the list from its start, each time.  Byte-code does
-      ;; that without calling a function, so the profile shows it as time
-      ;; in this function itself.
-      (pcase-let* ((`(,symbol . ,line) (nth i found))
-                   ;; This compares strings until it finds the right one.
-                   (entry (assoc symbol entries)))
-        (if entry
-            (cl-incf (nth 1 entry))
-          (push (list symbol 1 line) entries))))
-    entries))
-
-(defun eprof-demo-slow-render (entries)
-  "Return the text of the index with ENTRIES."
-  (let ((text ""))
-    (dolist (entry entries)
-      ;; This copies all of the text so far.
-      (setq text (concat text (eprof-demo-format-entry entry))))
-    text))
-
-(defun eprof-demo-slow-index ()
-  "Return an index of the symbols in the current buffer, slowly."
-  (eprof-demo-slow-render
-   (eprof-demo-sort (eprof-demo-slow-count (eprof-demo-slow-scan)))))
-
-;;; The fast version
-
-(defun eprof-demo-fast-scan ()
-  "Return the (SYMBOL . LINE) of each symbol in the buffer, in order."
-  (let ((found '()) (line 1) (last (point-min)))
-    (goto-char last)
-    (while (re-search-forward eprof-demo--symbol-regexp nil t)
-      (setq line (+ line (count-lines last (line-beginning-position)))
-            last (line-beginning-position))
-      (push (cons (match-string-no-properties 0) line) found))
-    (nreverse found)))
-
-(defun eprof-demo-fast-count (found)
-  "Return a list of (SYMBOL COUNT LINE) for FOUND, a list of (SYMBOL . LINE)."
-  (let ((table (make-hash-table :test 'equal)) (entries '()))
-    (pcase-dolist (`(,symbol . ,line) found)
-      (let ((entry (gethash symbol table)))
-        (if entry
-            (cl-incf (nth 1 entry))
-          (push (puthash symbol (list symbol 1 line) table) entries))))
-    entries))
-
-(defun eprof-demo-fast-render (entries)
-  "Return the text of the index with ENTRIES."
-  (with-temp-buffer
-    (dolist (entry entries)
-      (insert (eprof-demo-format-entry entry)))
-    (buffer-string)))
-
-(defun eprof-demo-fast-index ()
-  "Return an index of the symbols in the current buffer, fast."
-  (eprof-demo-fast-render
-   (eprof-demo-sort (eprof-demo-fast-count (eprof-demo-fast-scan)))))
-
-;;; What both versions do
-
-(defun eprof-demo-sort (entries)
-  "Return ENTRIES sorted by name."
-  (sort entries (lambda (a b) (string< (car a) (car b)))))
-
-(defun eprof-demo-format-entry (entry)
-  "Return the line of the index for ENTRY."
-  (pcase-let ((`(,symbol ,count ,line) entry))
-    (format "%-50s %5d uses, first on line %d\n" symbol count line)))
-
-(defun eprof-demo-fontify ()
-  "Highlight the Emacs Lisp code in the current buffer."
-  (delay-mode-hooks (emacs-lisp-mode))
-  (font-lock-ensure))
-
-;;; Running it
-
-(defun eprof-demo-run ()
-  "Run the program, on the first lines of eprof's own source."
-  (let ((file (or (locate-library "eprof.el" t)
-                  (user-error "The demo needs eprof.el, which is missing")))
-        ;; With the default, it would spend most of its time collecting
-        ;; garbage.
-        (gc-cons-threshold (max gc-cons-threshold (* 32 1024 1024))))
-    (with-temp-buffer
-      (insert-file-contents file)
-      (goto-char (point-min))
-      (forward-line 5000)
-      (delete-region (point) (point-max))
-      (with-syntax-table emacs-lisp-mode-syntax-table
-        (eprof-demo-slow-index)
-        (eprof-demo-fast-index))
-      (eprof-demo-fontify))))
+(defun eprof-demo--profile ()
+  "Return the demo's profile."
+  (let ((file (expand-file-name "eprof-demo.sprof" eprof-demo--directory)))
+    (unless (file-exists-p file)
+      (user-error "The demo's profile is missing: %s" file))
+    (let ((data (with-temp-buffer
+                  (insert-file-contents file)
+                  (read (current-buffer)))))
+      (eprof-parse-profile
+       (plist-put data :locations
+                  (eprof-demo--locations (plist-get data :functions)))))))
 
 ;;;###autoload
 (defun eprof-demo ()
-  "Profile a demo program in Emacs Lisp, and show its call tree.
-The program does the same work twice, first with slow idioms that are
-common in Emacs Lisp, and then with faster ones: see the commentary of
-eprof-demo.el.  It takes a second or two.
+  "Show a recorded profile, to try the profile views.
+It is of a Common Lisp program with three threads, and has the times of
+samples, and markers.  The commentary of eprof-demo.el suggests what to
+look at.  This also turns the timeline on, as \\<eprof-view-common-map>\
+\\[eprof-timeline] in the views does.
 
-This profiles both CPU and memory, and replaces the last profiles of
-Emacs's profiler.  To see the memory profile, use
-\\[universal-argument] \\[eprof-profiler-report]."
+See `eprof-emacs-demo' for a demo that profiles Emacs Lisp."
   (interactive)
-  (when (or (eprof-emacs--running-p 'cpu) (eprof-emacs--running-p 'memory))
-    (user-error "The profiler is already running: use M-x profiler-stop"))
-  (message "Profiling the demo program...")
-  (let ((cpu (fboundp 'profiler-cpu-start)))
-    (let ((inhibit-message t) (message-log-max nil))
-      (profiler-start (if cpu 'cpu+mem 'mem))
-      (unwind-protect (eprof-demo-run)
-        (profiler-stop)))
-    (prog1 (eprof-profiler-report (if cpu 'cpu 'memory))
-      (message "%s" (substitute-command-keys
-                     "For the memory profile: \
-\\[universal-argument] \\[eprof-profiler-report]")))))
+  (let ((profile (eprof-demo--profile)))
+    (setq eprof-show-timeline t)
+    (eprof-add-profile profile :name "demo")
+    ;; The other threads mostly wait.
+    (setf (eprof-state-thread eprof--last-state)
+          (cl-position "main" (eprof-profile-threads profile) :test #'equal))
+    (eprof--show 'tree eprof--last-state)))
 
 (provide 'eprof-demo)
 

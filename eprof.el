@@ -1188,6 +1188,7 @@ of the generic functions `eprof-backend-fetch',
 methods work for any type.")
 
 (autoload 'eprof-demo "eprof-demo" nil t)
+(autoload 'eprof-emacs-demo "eprof-emacs-demo" nil t)
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
 (autoload 'eprof-firefox-read-file "eprof-firefox")

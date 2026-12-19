@@ -1,7 +1,7 @@
 ;;; eprof-emacs-tests.el --- Tests of eprof-emacs -*- lexical-binding: t; -*-
 
 (require 'eprof-emacs)
-(require 'eprof-demo)
+(require 'eprof-emacs-demo)
 (require 'eprof-tests)
 
 (defun eprof-emacs-tests--log (&rest entries)
@@ -147,34 +147,34 @@
 
 ;;; The demo
 
-(ert-deftest eprof-demo-same-index ()
+(ert-deftest eprof-emacs-demo-same-index ()
   "The slow and fast versions of the demo program agree."
   (with-temp-buffer
     (insert "\n(defun foo (bar)\n  (foo bar) (baz))\n\n\nbaz foo")
     (with-syntax-table emacs-lisp-mode-syntax-table
-      (let ((index (eprof-demo-slow-index)))
+      (let ((index (eprof-emacs-demo-slow-index)))
         (should (string-match-p "^baz +2 uses, first on line 3$" index))
         (should (string-match-p "^foo +3 uses, first on line 2$" index))
-        (should (equal index (eprof-demo-fast-index)))))))
+        (should (equal index (eprof-emacs-demo-fast-index)))))))
 
-(ert-deftest eprof-demo ()
+(ert-deftest eprof-emacs-demo ()
   "The demo shows both versions, and leaves the profiler stopped."
   (skip-unless (fboundp 'profiler-cpu-start))
   (let ((profiler-cpu-log nil) (profiler-memory-log nil))
     (save-window-excursion
       (unwind-protect
           (progn
-            (eprof-demo)
+            (eprof-emacs-demo)
             (should-not (profiler-cpu-running-p))
             (should-not (profiler-memory-running-p))
             (with-current-buffer "*eprof: emacs cpu*"
-              (dolist (name '("eprof-demo-slow-index" "eprof-demo-fontify"))
+              (dolist (name '("eprof-emacs-demo-slow-index" "eprof-emacs-demo-fontify"))
                 (should (gethash name (eprof-profile-names
                                        (eprof--profile))))))
             (should profiler-memory-log)
             ;; It does not disturb a profile being made.
             (profiler-memory-start)
-            (should-error (eprof-demo) :type 'user-error)
+            (should-error (eprof-emacs-demo) :type 'user-error)
             (should (profiler-memory-running-p)))
         (when (profiler-memory-running-p) (profiler-memory-stop))
         (eprof-tests--kill-buffers)))))

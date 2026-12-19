@@ -1,6 +1,6 @@
 EMACS ?= emacs
-ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-folded.el \
-	eprof-perf.el eprof-firefox.el
+ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
+	eprof-folded.el eprof-perf.el eprof-firefox.el
 ELCS = $(ELS:.el=.elc)
 
 all: compile
@@ -25,6 +25,6 @@ clean:
 
 eprof-emacs.elc: eprof.elc
 
-eprof-demo.elc: eprof-emacs.elc
+eprof-emacs-demo.elc: eprof-emacs.elc
 
-eprof-folded.elc eprof-perf.elc eprof-firefox.elc: eprof.elc
+eprof-demo.elc eprof-folded.elc eprof-perf.elc eprof-firefox.elc: eprof.elc

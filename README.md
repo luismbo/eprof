@@ -33,9 +33,10 @@ in `eprof-flamegraph.el`.
 
 ## Using it
 
-`M-x eprof-demo` is a quick way to try it: it profiles a program that does
-the same work with slow Emacs Lisp idioms and with fast ones, and shows
-its profile.
+`M-x eprof-demo` is a quick way to try it: it shows a recorded profile of a
+Common Lisp program with several threads, which has something for every
+view.  `M-x eprof-emacs-demo` profiles an Emacs Lisp program that does the
+same work with slow idioms and with fast ones.
 
 After `M-x profiler-start` and `M-x profiler-stop`, `M-x
 eprof-profiler-report` shows a profile of Emacs.  `M-x eprof-find-file`
