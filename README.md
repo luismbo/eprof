@@ -13,7 +13,7 @@ Views of statistical profiles in Emacs, modeled on the
 
 Transforms (focus, merge, drop, collapse), filters, searches and time
 ranges apply to every view at once.  Profiles can be saved, with what the
-views show, and opened in the Firefox Profiler.
+views show, and opened in the Firefox Profiler or speedscope.
 
 eprof does not profile programs: it shows the profiles that profilers
 make.  For now, they come from:

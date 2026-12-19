@@ -191,6 +191,17 @@ to use a browser other than the default one, and
 @code{eprof-firefox-profiler-url} to use another copy of the
 Firefox Profiler.
 
+@cmditem{eprof-speedscope}
+Open the profile in @uref{https://www.speedscope.app, speedscope}, in the
+same way.  It gets every sample too, without transforms and filters, and
+each thread is a profile there.  If the time of samples is known, it
+shows how long each stack lasted, when the thread was idle, and garbage
+collections; otherwise, sample counts, and the order of its ``Time
+Order'' view means nothing.  It does not show markers.  If it says that
+something went wrong, the browser may not have let it access this
+device: allow it, and reload the page.  Set
+@code{eprof-speedscope-url} to use another copy of speedscope.
+
 @end table
 
 Each profile is shown in one buffer, named after where it came from,
@@ -259,7 +270,9 @@ a Lisp.
 @kbditem{E, eprof-export}
 Save the profile to a file.  @xref{Profile files}.
 @kbditem{P, eprof-firefox-profiler}
-Open the profile in the Firefox Profiler; see below.
+Open the profile in the Firefox Profiler; see above.
+@kbditem{W, eprof-speedscope}
+Open the profile in speedscope; see above.
 @end table
 
 Transforms rewrite the sampled stacks, and pile up, as in the Firefox
@@ -424,7 +437,8 @@ comments.  It keeps the source locations of the functions, for viewing
 them after loading the profile.  A file name ending in @file{.folded}
 saves instead the stacks shown, in the folded stacks format of other
 flame graph tools, and one ending in @file{.json} or @file{.json.gz},
-the whole profile in the Firefox Profiler's format.
+the whole profile in the Firefox Profiler's format, or if it ends in
+@file{.speedscope.json} or @file{.speedscope.json.gz}, in speedscope's.
 @end table
 
 @cindex Firefox Profiler, opening its files

@@ -358,13 +358,13 @@ function names, outermost first."
 
 (ert-deftest eprof-firefox-server ()
   "The profile is served only at its own URL, to the profiler's pages."
-  (let ((eprof--firefox-server nil)
-        (eprof-firefox-profiler-url "https://example.org/profiler/"))
+  (let ((eprof--servers '())
+        (viewer "https://example.org/profiler/"))
     (unwind-protect
-        (let* ((url (eprof--firefox-serve "{\"a\":1}"))
+        (let* ((url (eprof--serve "{\"a\":1}" viewer))
                (path (and (string-match "\\`http://127\\.0\\.0\\.1:[0-9]+\\(/.+\\)" url)
                           (match-string 1 url)))
-               (port (process-contact eprof--firefox-server :service)))
+               (port (process-contact (cdar eprof--servers) :service)))
           (cl-flet ((request (&rest chunks)
                       (let* ((reply "")
                              (client (make-network-process
@@ -393,8 +393,102 @@ function names, outermost first."
             (let ((reply (request "GET / HTTP/1.1\r\n\r\n")))
               (should (string-prefix-p "HTTP/1.1 404 " reply))
               (should-not (string-match-p "{" reply)))))
-      (when eprof--firefox-server
-        (delete-process eprof--firefox-server)))))
+      (mapc (lambda (server) (delete-process (cdr server))) eprof--servers))))
+
+(defun eprof-tests--speedscope (profile)
+  "Return PROFILE in speedscope's format, parsed, after checking it."
+  (let* ((eprof-downcase-names nil)
+         (state (eprof--make-state profile nil))
+         (json (progn (setf (eprof-state-name state) "x y")
+                      (eprof--speedscope-json state)))
+         (parsed (json-parse-string (decode-coding-string json 'utf-8)
+                                    :object-type 'alist)))
+    (let-alist parsed
+      (cl-loop for thread across .profiles
+               do (let-alist thread
+                    (should (= (length .samples) (length .weights)))
+                    (should (= (- .endValue .startValue)
+                               (cl-reduce #'+ .weights)))
+                    (cl-loop for stack across .samples
+                             do (should (cl-every
+                                         (lambda (f)
+                                           (< f (length
+                                                 (let-alist parsed
+                                                   .shared.frames))))
+                                         stack))))))
+    parsed))
+
+(ert-deftest eprof-speedscope-timed ()
+  "speedscope gets each thread's time, with its waits and GC pauses."
+  (let ((profile
+         (eprof-parse-profile
+          '(:mode :cpu :interval 0.01 :threads ("one" "idle" "two")
+            :functions (("a" "lib" :lisp) ("é" nil :lisp))
+            :locations ((:file "/x/a.lisp" :line 3) nil)
+            :stacks ((0 nil) (1 0))
+            :samples ((0 0 3) (1 0 2) (0 2 1))
+            :timeline ((0 0 2) (1 0 1) (1 0 1) (0 0 1) (0 2 1))
+            :wall-times (0 10000 20000 30000 100000 50000)
+            :markers ((:gc nil "GC" 22000 25000 nil)
+                      (:gc nil "GC" 60000 62000 nil))))))
+    (let-alist (eprof-tests--speedscope profile)
+      (should (equal .name "x y"))
+      (should (= .activeProfileIndex 0))
+      (should (equal .shared.frames
+                     [((name . "a") (file . "/x/a.lisp") (line . 3))
+                      ((name . "é")) ((name . "(garbage collection)"))]))
+      (should (equal (mapcar (lambda (thread) (alist-get 'name thread))
+                             .profiles)
+                     '("one" "two")))
+      (let-alist (aref .profiles 0)
+        (should (equal .unit "microseconds"))
+        (should (equal .samples [[0] [0 1] [2] [0 1] [] [2] [] [0]]))
+        (should (equal .weights
+                       [10000 12000 3000 5000 30000 2000 28000 10000])))
+      (let-alist (aref .profiles 1)
+        (should (= .endValue 100000))))))
+
+(ert-deftest eprof-speedscope-untimed ()
+  "Without times, speedscope gets counts."
+  (let ((profile (eprof-tests--profile)))
+    (let-alist (aref (alist-get 'profiles (eprof-tests--speedscope profile)) 0)
+      (should (equal .unit "none"))
+      (should (equal .endValue 6))
+      (should (equal (aref .samples 0) [0 1 2])))
+    (setf (eprof-profile-unit profile) 'bytes)
+    (let-alist (aref (alist-get 'profiles (eprof-tests--speedscope profile)) 0)
+      (should (equal .unit "bytes")))))
+
+(ert-deftest eprof-speedscope-open ()
+  "The page gets the profile's URL; files are told apart by their names."
+  (let ((eprof--servers '()) (url nil)
+        (eprof-speedscope-url "https://example.org/")
+        (file (make-temp-file "eprof" nil ".speedscope.json")))
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'browse-url)
+                     (lambda (u &rest _) (setq url u))))
+            (eprof-show (eprof-tests--profile) :name "a b")
+            (eprof-speedscope)
+            (should (string-match
+                     "\\`https://example.org/#profileURL=\\([^&]+\\)&title=a%20b\
+&view=left-heavy\\'"
+                     url))
+            (should (string-match-p
+                     "\\`http://127\\.0\\.0\\.1:[0-9]+/[0-9a-f]+\\.json\\'"
+                     (url-unhex-string (match-string 1 url))))
+            ;; Another viewer has its own.
+            (eprof--serve "{}" "https://example.com")
+            (should (= (length eprof--servers) 2))
+            (should (process-live-p (cdr (assoc eprof-speedscope-url
+                                                eprof--servers))))
+            (eprof-export file)
+            (with-temp-buffer
+              (insert-file-contents file)
+              (should (search-forward "file-format-schema.json" nil t))))
+        (delete-file file)
+        (mapc (lambda (server) (delete-process (cdr server))) eprof--servers)
+        (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-menus ()
   "The transient menus can be defined."

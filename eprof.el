@@ -2492,6 +2492,7 @@ Lisp, can do this."
             ("G" "fetch again" eprof-reload)
             ("E" "export..." eprof-export)
             ("P" "Firefox Profiler" eprof-firefox-profiler)
+            ("W" "speedscope" eprof-speedscope)
             ("L" "load..." eprof-find-file)]
            ["Call tree"
             :if eprof--menu-tree-p
@@ -2583,6 +2584,7 @@ Use a transient menu if available, otherwise read one key of
     (define-key map "|" 'eprof-toggle-callers-callees-graphs)
     (define-key map "E" 'eprof-export)
     (define-key map "P" 'eprof-firefox-profiler)
+    (define-key map "W" 'eprof-speedscope)
     (define-key map "=" 'eprof-describe-function)
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
@@ -5995,6 +5997,7 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ["Fetch again" eprof-reload]
     ["Export..." eprof-export]
     ["Open in Firefox Profiler" eprof-firefox-profiler]
+    ["Open in speedscope" eprof-speedscope]
     ["Load..." eprof-find-file]
     ["All commands..." eprof-menu]
     "--"
@@ -6143,12 +6146,17 @@ frames separated by semicolons, then a sample count).
 
 If FILE ends in \".json\" or \".json.gz\", write the whole profile in the
 Firefox Profiler's format, without the views' transforms and filters.
-To open it there directly, use \\[eprof-firefox-profiler]."
+To open it there directly, use \\[eprof-firefox-profiler].
+
+If FILE ends in \".speedscope.json\" or \".speedscope.json.gz\", do the
+same in speedscope's format: see \\[eprof-speedscope]."
   (interactive
    (list (read-file-name "Export profile to (.sprof, .folded or .json): "
                          nil nil nil "profile.sprof")))
   (if (string-match-p "\\.json\\(?:\\.gz\\)?\\'" file)
-      (let ((json (eprof--firefox-json (eprof--state)))
+      (let ((json (if (string-match-p "\\.speedscope\\.json" file)
+                      (eprof--speedscope-json (eprof--state))
+                    (eprof--firefox-json (eprof--state))))
             (coding-system-for-write 'no-conversion))
         (with-temp-file file
           (set-buffer-multibyte nil)
@@ -6639,13 +6647,7 @@ Tell the user if sample times are missing."
          (timeline (eprof-profile-timeline profile)))
     (eprof--fetch-locations state)
     (let* ((object (eprof--firefox-profile state))
-           (json (if (fboundp 'json-serialize)
-                     (json-serialize object)
-                   (require 'json)
-                   (defvar json-null)
-                   (defvar json-false)
-                   (let ((json-null :null) (json-false :false))
-                     (json-encode object)))))
+           (json (eprof--json object)))
       (cl-flet ((total (samples)
                   (cl-loop for sample across samples sum (aref sample 2))))
         (if (null timeline)
@@ -6655,14 +6657,31 @@ order in the Firefox Profiler is made up")
                             (total timeline))))
             (when (> skipped 0)
               (message "Left out %d samples whose time is unknown" skipped)))))
-      (if (multibyte-string-p json)
-          (encode-coding-string json 'utf-8 t)
-        json))))
+      json)))
 
-(defvar eprof--firefox-server nil
-  "The process that serves the last profile opened in the Firefox Profiler.")
+;;;;; Web viewers
+;;;
+;;; The Firefox Profiler and speedscope run in a web browser, and fetch
+;;; the profile from Emacs.
 
-(defun eprof--firefox-reply (process request path origin json)
+(defun eprof--json (object)
+  "Return OBJECT, as `json-serialize' takes it, as JSON in UTF-8."
+  (let ((json (if (fboundp 'json-serialize)
+                  (json-serialize object)
+                (require 'json)
+                (defvar json-null)
+                (defvar json-false)
+                (let ((json-null :null) (json-false :false))
+                  (json-encode object)))))
+    (if (multibyte-string-p json)
+        (encode-coding-string json 'utf-8 t)
+      json)))
+
+(defvar eprof--servers '()
+  "Alist of (VIEWER . PROCESS), the servers of the profiles last opened.
+VIEWER is the URL of a web viewer.")
+
+(defun eprof--server-reply (process request path origin json)
   "Reply to REQUEST, received by PROCESS, with JSON if it asks for PATH.
 Only let pages from ORIGIN read it."
   (let* ((found (string-match-p (format "\\`\\(?:GET\\|HEAD\\|OPTIONS\\) %s "
@@ -6683,23 +6702,23 @@ Only let pages from ORIGIN read it."
              body))
     (process-send-eof process)))
 
-(defun eprof--firefox-serve (json)
-  "Serve JSON on this machine, and return its URL.
-It replaces the last one served, and is there until Emacs exits, so that
-the page can be reloaded.  The URL can't be guessed by other pages."
-  (when (process-live-p eprof--firefox-server)
-    (delete-process eprof--firefox-server))
+(defun eprof--serve (json viewer)
+  "Serve JSON to VIEWER, a URL, on this machine, and return its URL.
+It replaces the last one served to VIEWER, and is there until Emacs
+exits, so that the page can be reloaded.  The URL can't be guessed by
+other pages."
+  (let ((previous (alist-get viewer eprof--servers nil nil #'equal)))
+    (when (process-live-p previous)
+      (delete-process previous)))
   (let* ((path (format "/%s.json"
                        (mapconcat (lambda (_) (format "%04x" (random 65536)))
                                   (number-sequence 1 8) "")))
-         (origin (if (string-match "\\`[^:/]+://[^/]+"
-                                   eprof-firefox-profiler-url)
-                     (match-string 0 eprof-firefox-profiler-url)
-                   (user-error "`eprof-firefox-profiler-url' is not a \
-URL"))))
-    (setq eprof--firefox-server
+         (origin (if (string-match "\\`[^:/]+://[^/#?]+" viewer)
+                     (match-string 0 viewer)
+                   (user-error "Not a URL: %s" viewer)))
+         (server
           (make-network-process
-           :name "eprof-firefox"
+           :name "eprof-server"
            :server t
            :host "127.0.0.1"
            :service t
@@ -6712,11 +6731,10 @@ URL"))))
                        (process-put process 'request request)
                        (when (string-match-p "\r\n\r\n" request)
                          (process-put process 'request nil)
-                         (eprof--firefox-reply process request path
-                                                     origin json))))))
-    (format "http://127.0.0.1:%d%s"
-            (process-contact eprof--firefox-server :service)
-            path)))
+                         (eprof--server-reply process request path
+                                              origin json)))))))
+    (setf (alist-get viewer eprof--servers nil nil #'equal) server)
+    (format "http://127.0.0.1:%d%s" (process-contact server :service) path)))
 
 (defun eprof-firefox-profiler (&optional reload)
   "Open the profile in the Firefox Profiler, in a web browser.
@@ -6739,14 +6757,152 @@ Firefox Profiler instead, export the profile to a .json file with
       (format "%s/from-url/%s%s"
               (string-remove-suffix "/" eprof-firefox-profiler-url)
               (url-hexify-string
-               (eprof--firefox-serve
-                (eprof--firefox-json state)))
+               (eprof--serve (eprof--firefox-json state)
+                             eprof-firefox-profiler-url))
               ;; Its stack chart doesn't show these by default.
               (if (cl-some (lambda (marker) (not (eq (nth 0 marker) :gc)))
                            (eprof-profile-markers
                             (eprof-state-profile state)))
                   "/?showUserTimings"
                 ""))))))
+
+;;;;; speedscope
+;;;
+;;; speedscope is another web application.  Its file format is described
+;;; in <https://github.com/jlfwong/speedscope>, in
+;;; src/lib/file-format-spec.ts.
+
+(defcustom eprof-speedscope-url "https://www.speedscope.app"
+  "Where `eprof-speedscope' finds speedscope.
+It runs in the browser: it reads the profile from Emacs, and sends it
+nowhere."
+  :type 'string
+  :group 'eprof)
+
+(defun eprof--speedscope-timed (profile thread gc)
+  "Return what THREAD of PROFILE did over time, as (STACK . TIME) pairs.
+STACK is a vector, empty when the thread was idle, or with only GC, a
+frame, when the program was stopped for a garbage collection.  They are in
+order, and cover all of the profile's time."
+  (let* ((range (eprof--full-range profile))
+         (now (car range))
+         (result '()))
+    (cl-labels ((add (stack time)
+                  (when (> time 0)
+                    (if (and result (equal stack (caar result)))
+                        (cl-incf (cdar result) time)
+                      (push (cons stack time) result))))
+                (wait (until)
+                  ;; Nothing ran from now UNTIL then, but for GCs.
+                  (dolist (pause (eprof--pauses-between profile now until))
+                    (add [] (- (car pause) now))
+                    (add (vector gc) (- (cdr pause) (car pause)))
+                    (setq now (cdr pause)))
+                  (add [] (- until now))
+                  (setq now until)))
+      (cl-loop for (stack start end) in (eprof--thread-samples-between
+                                         profile thread range)
+               do (wait (max start now))
+                  (add stack (- end now))
+                  (setq now (max end now)))
+      ;; The range ends just after the last sample.
+      (wait (1- (cdr range))))
+    (nreverse result)))
+
+(defun eprof--speedscope-profile (state)
+  "Return STATE's profile in speedscope's format.
+It is an object as `json-serialize' takes it, with a profile for each
+thread.  It holds every sample, whatever the views show."
+  (let* ((profile (eprof-state-profile state))
+         (functions (eprof-profile-functions profile))
+         (gc (length functions))
+         (timed (eprof--times-known-p profile))
+         (counts (eprof--thread-counts profile))
+         ;; Those without samples have nothing to show.
+         (threads (cl-loop for i from 0 below (length counts)
+                           when (> (aref counts i) 0) collect i))
+         (lines (or (eprof-backend-file-lines
+                     (eprof--backend state) profile)
+                    [])))
+    `(($schema . "https://www.speedscope.app/file-format-schema.json")
+      (exporter . "eprof")
+      (name . ,(substring-no-properties (eprof-state-name state)))
+      (activeProfileIndex
+       . ,(or (cl-position (eprof--timeline-thread state) threads) 0))
+      (shared
+       . ((frames
+           . ,(vconcat
+               (cl-loop
+                for f from 0 below gc
+                for (file . line) = (and (< f (length lines)) (aref lines f))
+                ;; It colors frames by file: groups do as well.
+                for place = (or file (eprof--function-group profile f))
+                collect `((name . ,(substring-no-properties
+                                    (eprof--display-name profile f)))
+                          ,@(and place `((file . ,place)))
+                          ,@(and file line `((line . ,line)))))
+               '(((name . "(garbage collection)")))))))
+      (profiles
+       . ,(vconcat
+           (mapcar
+            (lambda (thread)
+              (let* ((samples
+                      (if timed
+                          (eprof--speedscope-timed profile thread gc)
+                        (cl-loop for sample across (eprof-profile-samples
+                                                    profile)
+                                 when (eql (aref sample 1) thread)
+                                 collect (cons (aref sample 0)
+                                               (aref sample 2)))))
+                     (total (cl-loop for (nil . weight) in samples
+                                     sum weight)))
+                `((type . "sampled")
+                  (name . ,(aref (eprof-profile-threads profile) thread))
+                  (unit . ,(cond (timed "microseconds")
+                                 ((eq (eprof-profile-unit profile) 'bytes)
+                                  "bytes")
+                                 (t "none")))
+                  (startValue . 0)
+                  (endValue . ,total)
+                  (samples . ,(vconcat (mapcar #'car samples)))
+                  (weights . ,(vconcat (mapcar #'cdr samples))))))
+            threads))))))
+
+(defun eprof--speedscope-json (state)
+  "Return STATE's profile as JSON for speedscope, in UTF-8."
+  (eprof--fetch-locations state)
+  (eprof--json (eprof--speedscope-profile state)))
+
+(defun eprof-speedscope (&optional reload)
+  "Open the profile in speedscope, in a web browser.
+Called from outside the profile views, open the profile shown last.
+With prefix argument RELOAD, fetch it again first: see `eprof-reload'.
+
+The browser gets every sample from Emacs, without the transforms and
+filters of the views.  Each thread is a profile there.  If sample times
+are known, its \"Time Order\" view is like our stack chart.  The profile
+stays on this machine.  The browser may ask whether to let the page
+access this device: allow it.
+
+See `eprof-speedscope-url', and to use a browser other than the default
+one, `browse-url-browser-function'.  To write a file for speedscope
+instead, export the profile to a .speedscope.json file with
+\\[eprof-export]."
+  (interactive "P")
+  (eprof--call-with-profile
+   reload
+   (lambda (state)
+     (browse-url
+      (format "%s/#profileURL=%s&title=%s%s"
+              (string-remove-suffix "/" eprof-speedscope-url)
+              (url-hexify-string
+               (eprof--serve (eprof--speedscope-json state)
+                             eprof-speedscope-url))
+              (url-hexify-string (eprof-state-name state))
+              ;; Without times, only the other views mean something.
+              (if (eprof--times-known-p (eprof-state-profile state))
+                  ""
+                "&view=left-heavy"))))))
 
 (provide 'eprof)
 
