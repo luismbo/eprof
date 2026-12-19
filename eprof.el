@@ -298,8 +298,9 @@ Its keys are :mode, :interval, :threads, :functions, :stacks, :samples,
 :internal-groups, :hideable, :case-folded and :unit.  All but :functions,
 :stacks and :samples are optional.
 
-:mode is `:cpu', `:time' or `:alloc', and :interval the sampling
-interval, in seconds.  :functions is a list of (NAME GROUP KIND).
+:mode is `:cpu', `:time' or `:alloc', or `:samples' if unknown, and
+:interval the sampling interval, in seconds.  :functions is a list of
+(NAME GROUP KIND).
 :stacks is a list of (FUNCTION-ID PREFIX), indexed by stack id, where
 PREFIX is the id of the stack without its innermost frame, or nil.
 :samples and :timeline are lists of (STACK-ID THREAD COUNT).  :markers
@@ -1183,6 +1184,7 @@ methods work for any type.")
 (autoload 'eprof-demo "eprof-demo" nil t)
 (autoload 'eprof-emacs-file-backend "eprof-emacs")
 (autoload 'eprof-emacs-read-file "eprof-emacs")
+(autoload 'eprof-folded-read-file "eprof-folded")
 (autoload 'eprof-profiler-report "eprof-emacs" nil t)
 
 (defvar eprof-source-backends '((:emacs . eprof-emacs-file-backend))
@@ -6214,7 +6216,7 @@ Those profiles all came from SLIME."
                        :inverted (plist-get view :inverted)))
      data)))
 
-(defvar eprof-file-readers '(eprof-emacs-read-file)
+(defvar eprof-file-readers '(eprof-emacs-read-file eprof-folded-read-file)
   "Functions that read profiles of other formats, for `eprof-find-file'.
 Each is called with the name of the file, in a buffer with its
 contents, and returns a profile made by `eprof-parse-profile', or nil
@@ -6223,11 +6225,11 @@ if the file is not in its format.")
 (cl-defun eprof-find-file (file)
   "Load a profile from FILE, and show it.
 FILE may have been written by `eprof-export', or be in one of the
-formats of `eprof-file-readers', such as the profiles that
-`profiler-report-write-profile' saves.  The transforms and filters of
-those that `eprof-export' wrote are restored.  As it is not in a running
-program, the disassembly of its functions is not available, but their
-sources may be: see `eprof-view-source'."
+formats of `eprof-file-readers': the profiles that
+`profiler-report-write-profile' saves, and folded stacks.  The
+transforms and filters of those that `eprof-export' wrote are restored.
+As it is not in a running program, the disassembly of its functions is
+not available, but their sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))
   (let ((data (with-temp-buffer
                 (insert-file-contents file)
@@ -6279,6 +6281,7 @@ sends it nowhere unless told to upload it."
     (:assembly "Assembly" "lightblue")
     (:gc "GC" "orange")
     (:elisp "Emacs Lisp" "yellow")
+    (:code "Code" "yellow")
     (:unknown "Other" "grey"))
   "The categories of the kinds of functions: (KIND NAME COLOR).
 Functions of kinds that are not here are in the last one.  Programs that

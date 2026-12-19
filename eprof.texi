@@ -73,7 +73,7 @@ fetches the profiles of SBCL's @code{sb-sprof}.  See its manual;
 @item
 Emacs itself, through its native profiler.  @xref{Profiling Emacs};
 @item
-files saved by eprof.  @xref{Profile files}.
+files saved by eprof, or of folded stacks.  @xref{Profile files}.
 @end itemize
 
 Flame graphs and stack charts need Emacs 30.1 or later; the other views
@@ -413,8 +413,9 @@ background a little toward the foreground, which suits any theme.
 @cmditem{eprof-find-file}
 Open a profile, and show its call tree.  It can be one saved with
 @code{eprof-export}, which comes with its transforms and filters, and
-whose functions' sources are where they were when it was saved, or one
-saved by Emacs's profiler.  @xref{Profiling Emacs}.
+whose functions' sources are where they were when it was saved, one
+saved by Emacs's profiler (@pxref{Profiling Emacs}), or a file of folded
+stacks, as described below.
 @kbditem{E, eprof-export}
 Save the profile to a file, after a report of what the views show, as
 comments.  It keeps the source locations of the functions, for viewing
@@ -423,6 +424,31 @@ saves instead the stacks shown, in the folded stacks format of other
 flame graph tools, and one ending in @file{.json} or @file{.json.gz},
 the whole profile in the Firefox Profiler's format.
 @end table
+
+@cindex folded stacks
+Folded stacks, or collapsed stacks, are the text format that
+@file{flamegraph.pl} and similar tools read.  Many programs write it:
+the @file{stackcollapse} scripts that come with @file{flamegraph.pl},
+which convert the output of @command{perf} and other profilers,
+async-profiler, py-spy with @samp{--format raw}, and others.  Each line
+has the functions of a stack, outermost first, and a count:
+
+@example
+main;parse;read_char 12
+@end example
+
+The name of the file can end in @file{.folded} or @file{.collapsed}, or
+in anything else if all of its lines are like that.  The format does not
+say what the counts are, so eprof calls them samples, and rounds those
+with decimals.  It has no threads, times or markers either, so there is
+no stack chart or timeline.
+
+Functions of the kernel and of libraries are grouped, for @kbd{C}, where
+their names tell, as they do in the output of
+@file{stackcollapse-perf.pl} with @samp{--kernel}.  If names have source
+lines, as those from py-spy and rbspy do, the lines of each function are
+joined, functions are grouped by file, and @kbd{v} shows the first line
+seen of a function.
 
 @node Writing a backend
 @chapter Writing a backend
