@@ -481,7 +481,7 @@ function names, outermost first."
             (eprof-show (eprof-tests--profile) :name "a b")
             (eprof-speedscope)
             (should (string-match
-                     "\\`https://example.org/#profileURL=\\([^&]+\\)&title=a%20b\
+                     "\\`https://example.org/#profileURL=\\([^&]+\\)\
 &view=left-heavy\\'"
                      url))
             (should (string-match-p
@@ -495,7 +495,16 @@ function names, outermost first."
             (eprof-export file)
             (with-temp-buffer
               (insert-file-contents file)
-              (should (search-forward "file-format-schema.json" nil t))))
+              (should (search-forward "file-format-schema.json" nil t))
+              ;; The link has no title, as it would replace these.
+              (goto-char (point-min))
+              (let ((json (json-parse-buffer :object-type 'alist)))
+                (should (equal (alist-get 'name json) "a b"))
+                (should (equal (mapcar (lambda (p) (alist-get 'name p))
+                                       (alist-get 'profiles json))
+                               (append (eprof-profile-threads
+                                        (eprof-tests--profile))
+                                       nil))))))
         (delete-file file)
         (mapc (lambda (server) (delete-process (cdr server))) eprof--servers)
         (eprof-tests--kill-buffers)))))

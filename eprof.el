@@ -6906,12 +6906,12 @@ instead, export the profile to a .speedscope.json file with
    reload
    (lambda (state)
      (browse-url
-      (format "%s/#profileURL=%s&title=%s%s"
+      ;; With a title here, speedscope would give it to every thread.
+      (format "%s/#profileURL=%s%s"
               (string-remove-suffix "/" eprof-speedscope-url)
               (url-hexify-string
                (eprof--serve (eprof--speedscope-json state)
                              eprof-speedscope-url))
-              (url-hexify-string (eprof-state-name state))
               ;; Without times, only the other views mean something.
               (if (eprof--times-known-p (eprof-state-profile state))
                   ""
