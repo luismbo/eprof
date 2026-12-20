@@ -286,7 +286,8 @@ WIN is the window showing the buffer, or nil; CW is its char width."
                 ;; Keep a spare character inside redisplay's wrap
                 ;; boundary.  Otherwise right-edge stretch glyphs can
                 ;; either wrap or get truncated, hiding tiny frames.
-                (- (window-body-width win t) cw))
+                ;; And a pixel for the end of each row.
+                (- (window-body-width win t) cw 1))
            (* 80 cw))))
 
 (defun eprof-flamegraph--render-text (frames max-depth)
@@ -370,6 +371,10 @@ MAX-DEPTH is the deepest row."
             (insert (apply #'propertize " "
                            'display `(space :align-to (,x1)) props))
             (setq x x1)))
+        ;; End the row with a pixel that is not a frame.  Otherwise,
+        ;; hovering over a last frame that reaches the end of the row
+        ;; would highlight the end of the line too.
+        (insert (propertize " " 'display '(space :width (1))))
         ;; Bottom-up, the root row is last, and moving below it would
         ;; scroll an empty line into view.
         (unless (and (= depth 0)
