@@ -370,7 +370,11 @@ MAX-DEPTH is the deepest row."
             (insert (apply #'propertize " "
                            'display `(space :align-to (,x1)) props))
             (setq x x1)))
-        (insert "\n")))
+        ;; Bottom-up, the root row is last, and moving below it would
+        ;; scroll an empty line into view.
+        (unless (and (= depth 0)
+                     (eq eprof-flamegraph-orientation 'bottom-up))
+          (insert "\n"))))
     (setq eprof-flamegraph--frame-positions
           (vconcat (sort positions #'<)))))
 
@@ -440,7 +444,126 @@ If POINT is non-nil, restore point there after drawing."
     (goto-char (if point
                    (min (max point (point-min)) (point-max))
                  (eprof-flamegraph--first-root-position)))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (eprof-flamegraph--align-bottom window))
     (run-hooks 'eprof-flamegraph-draw-hook)))
+
+(defvar-local eprof-flamegraph--spacers nil
+  "Overlays that push a bottom-up graph down, one for each window.")
+
+(defun eprof-flamegraph--bottom-start (window)
+  "Return where WINDOW starts when the graph's last row is at its bottom.
+Return (START . VSCROLL), or nil if the graph is shorter than WINDOW.
+Rows are equally high.  When WINDOW is not a whole number of rows
+high, the row at its top is partly shown, scrolled by VSCROLL pixels,
+from Emacs 29, which can keep that scrolling."
+  (let* ((row (window-default-line-height window))
+         (height (window-body-height window t))
+         (rows (floor height row))
+         (part (if (>= emacs-major-version 29) (% height row) 0))
+         (wanted (if (> part 0) (1+ rows) rows)))
+    (save-excursion
+      (goto-char (point-max))
+      (when (= (abs (vertical-motion (- 1 wanted) window)) (1- wanted))
+        (cons (point) (if (> part 0) (- row part) 0))))))
+
+(defun eprof-flamegraph--set-start (window start vscroll)
+  "Make WINDOW start at START, scrolled by VSCROLL pixels.
+VSCROLL is kept while WINDOW starts at START, and only then."
+  (set-window-start window start)
+  (if (>= emacs-major-version 29)
+      (with-no-warnings
+        (set-window-vscroll window vscroll t t))
+    (set-window-vscroll window vscroll t))
+  (set-window-parameter window 'eprof-flamegraph-vscroll
+                        (and (> vscroll 0) (cons start vscroll))))
+
+(defun eprof-flamegraph--scrolled (window start)
+  "Stop scrolling WINDOW by pixels, if it no longer starts at START.
+This is for `window-scroll-functions': Emacs would keep the pixels, as
+when it scrolls to show point."
+  (let ((ours (window-parameter window 'eprof-flamegraph-vscroll)))
+    (when (and ours (/= start (car ours)))
+      (set-window-parameter window 'eprof-flamegraph-vscroll nil)
+      (when (= (window-vscroll window t) (cdr ours))
+        (set-window-vscroll window 0 t)))))
+
+(defun eprof-flamegraph--align-bottom (window)
+  "Show the root row of a bottom-up graph on WINDOW's last line.
+If the graph is shorter than WINDOW, put blank space above it, so that
+it does not leave blank space below.  Do nothing in other orientations,
+but remove the space."
+  (dolist (spacer eprof-flamegraph--spacers)
+    (unless (and (overlay-buffer spacer)
+                 (window-live-p (overlay-get spacer 'window))
+                 (not (eq (overlay-get spacer 'window) window)))
+      (delete-overlay spacer)))
+  (setq eprof-flamegraph--spacers
+        (cl-remove-if-not #'overlay-buffer eprof-flamegraph--spacers))
+  (when (and (eq eprof-flamegraph-orientation 'bottom-up)
+             (> (buffer-size) 0)
+             (eq (window-buffer window) (current-buffer)))
+    (let* ((height (window-body-height window t))
+           ;; Measuring stops a line or so past its limit: make sure
+           ;; that a graph taller than WINDOW never measures less.
+           (free (- height
+                    (cdr (window-text-pixel-size window (point-min)
+                                                 (point-max)
+                                                 nil (* 2 (1+ height))))))
+           (bottom (and (<= free 0)
+                        (eprof-flamegraph--bottom-start window))))
+      (if bottom
+          (eprof-flamegraph--set-start window (car bottom) (cdr bottom))
+        (eprof-flamegraph--set-start window (point-min) 0)
+        (let ((spacer
+               (cond ((<= free 0) nil)
+                     ((not (display-graphic-p (window-frame window)))
+                      (make-string free ?\n))
+                     ;; A line of one stretch, as high as FREE.  Its
+                     ;; newline is tiny, but not less than a few pixels
+                     ;; high.  Emacs drops stretches without width.
+                     ((>= free 3)
+                      (concat (propertize " " 'display
+                                          `(space :width 1
+                                                  :height (,free)))
+                              (propertize "\n" 'face '(:height 1)))))))
+          (when spacer
+            (let ((overlay (make-overlay (point-min) (point-min))))
+              (overlay-put overlay 'window window)
+              (overlay-put overlay 'before-string spacer)
+              (push overlay eprof-flamegraph--spacers))))))))
+
+(defun eprof-flamegraph--keep-bottom (window)
+  "Do not let WINDOW scroll past the bottom of a bottom-up graph.
+This is for `pre-redisplay-functions', as the mouse wheel would
+otherwise scroll blank space into view below the graph."
+  (when (and (windowp window)
+             (eq (window-buffer window) (current-buffer))
+             (eq eprof-flamegraph-orientation 'bottom-up)
+             (> (buffer-size) 0))
+    (let ((bottom (eprof-flamegraph--bottom-start window))
+          (start (window-start window)))
+      (eprof-flamegraph--scrolled window start)
+      (cond ((null bottom)
+             (when (> start (point-min))
+               (eprof-flamegraph--align-bottom window)))
+            ((or (> start (car bottom))
+                 (and (= start (car bottom))
+                      (/= (window-vscroll window t) (cdr bottom))
+                      ;; Line motion resets the scrolling by pixels,
+                      ;; but this mode may be scrolling up by pixels.
+                      (or (> (window-vscroll window t) (cdr bottom))
+                          (not (bound-and-true-p
+                                pixel-scroll-precision-mode)))))
+             (eprof-flamegraph--set-start window (car bottom)
+                                          (cdr bottom)))))))
+
+(defun eprof-flamegraph--resized (window)
+  "Keep a bottom-up graph at the bottom of WINDOW.
+This is for when WINDOW changes size, or starts showing the graph."
+  (when (windowp window)
+    (with-current-buffer (window-buffer window)
+      (eprof-flamegraph--align-bottom window))))
 
 (defun eprof-flamegraph--first-root-position ()
   "Return the position of the first frame on the root row.
@@ -1028,6 +1151,20 @@ frames, with Help-style back/forward navigation."
           (eprof-flamegraph--insert-call-tree node total count 0 directory
                                         shown profiler-el-calls))))))
 
+(defun eprof-flamegraph-next-line (&optional arg try-vscroll)
+  "Move down ARG lines, as `next-line' does, but not below the last row.
+TRY-VSCROLL is as for `next-line'."
+  (interactive "^p\np")
+  (let* ((positions eprof-flamegraph--frame-positions)
+         (arg (or arg 1)))
+    (when (and (> arg 0) (length> positions 0))
+      (setq arg (min arg (max 0 (- (line-number-at-pos
+                              (aref positions (1- (length positions))))
+                                  (line-number-at-pos))))))
+    (unless (= arg 0)
+      (with-no-warnings                 ; `next-line' is interactive only
+        (next-line arg try-vscroll)))))
+
 (defun eprof-flamegraph-redraw ()
   "Redraw the flame graph, e.g. to pick up a new window width."
   (interactive)
@@ -1077,7 +1214,8 @@ since this runs before that relocation happens."
   "d"         #'eprof-flamegraph-describe
   "f"         #'eprof-flamegraph-find-source
   "g"         #'eprof-flamegraph-redraw
-  "q"         #'quit-window)
+  "q"         #'quit-window
+  "<remap> <next-line>" #'eprof-flamegraph-next-line)
 
 (define-derived-mode eprof-flamegraph-mode special-mode "Flamegraph"
   "Major mode for viewing a flame graph."
@@ -1087,7 +1225,11 @@ since this runs before that relocation happens."
         left-fringe-width 0)
   (cursor-intangible-mode 1)
   (add-hook 'post-command-hook #'eprof-flamegraph--echo nil t)
-  (add-hook 'text-scale-mode-hook #'eprof-flamegraph-redraw nil t))
+  (add-hook 'text-scale-mode-hook #'eprof-flamegraph-redraw nil t)
+  (add-hook 'window-size-change-functions #'eprof-flamegraph--resized nil t)
+  (add-hook 'window-buffer-change-functions #'eprof-flamegraph--resized nil t)
+  (add-hook 'pre-redisplay-functions #'eprof-flamegraph--keep-bottom nil t)
+  (add-hook 'window-scroll-functions #'eprof-flamegraph--scrolled nil t))
 
 ;;; Entry points
 

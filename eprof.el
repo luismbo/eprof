@@ -3567,7 +3567,8 @@ Keep its zoom, point, scrolling and highlighted frames."
                                     (goto-char (point-min))
                                     (forward-line (1- line))
                                     (point))
-                                  t))))
+                                  t)
+                (eprof-flamegraph--align-bottom window))))
 
 (defun eprof--graph-resized (window)
   "Redraw the graph in WINDOW if the window's width changed."
@@ -3751,11 +3752,8 @@ frames that do not match the search, if any, are grey."
     (eprof--chart-draw-markers)
     (when (memq view '(flamegraph stack-chart))
       (eprof--graph-show-node (eprof--graph-spot-nodes state) t))
-    (when (eq eprof-flamegraph-orientation 'bottom-up)
-      (let ((window (get-buffer-window (current-buffer))))
-        (when window
-          (with-selected-window window
-            (recenter -1)))))))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (eprof-flamegraph--align-bottom window))))
 
 (defun eprof-flame-graph-toggle-orientation ()
   "Draw the flame graph top-down or bottom-up.

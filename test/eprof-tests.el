@@ -845,6 +845,31 @@ unless these are all in upper case."
             (should (equal (plist-get (eprof--context) :function) 1)))
         (kill-buffer buffer)))))
 
+(ert-deftest eprof-flame-graph-last-row ()
+  "Moving down stops at the last row, which bottom-up is the root's."
+  (let ((eprof--state (eprof--make-state (eprof-tests--profile) nil))
+        (buffer (eprof-tests--graph-buffer 'flamegraph)))
+    (save-window-excursion
+      (unwind-protect
+          (dolist (orientation '(bottom-up top-down))
+            (let ((eprof-flame-graph-orientation orientation))
+              (switch-to-buffer buffer)
+              (eprof--flamegraph-refresh)
+              (should (eq (eq (char-before (point-max)) ?\n)
+                          (eq orientation 'top-down)))
+              (goto-char (point-min))
+              (eprof-flamegraph-next-line 100)
+              (let ((last (line-number-at-pos)))
+                (should (eprof-flamegraph-node-at-point))
+                (should (= last (line-number-at-pos
+                                 (aref eprof-flamegraph--frame-positions
+                                       (1- (length
+                                            eprof-flamegraph--frame-positions))))))
+                (let ((point (point)))
+                  (eprof-flamegraph-next-line)
+                  (should (= (point) point))))))
+        (kill-buffer buffer)))))
+
 (ert-deftest eprof-view-from-callers ()
   "Switching views from the callers' window uses the profile's window,
 and kills the buffers of callers and callees."
