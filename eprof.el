@@ -4480,8 +4480,10 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map (kbd "SPC") 'eprof-timeline-select-thread)
     (define-key map [S-left] 'eprof-timeline-extend-backward)
     (define-key map [S-right] 'eprof-timeline-extend-forward)
-    (define-key map "n" 'next-line)
-    (define-key map "p" 'previous-line)
+    (define-key map "n" 'eprof-timeline-next-line)
+    (define-key map "p" 'eprof-timeline-previous-line)
+    (define-key map [remap next-line] 'eprof-timeline-next-line)
+    (define-key map [remap previous-line] 'eprof-timeline-previous-line)
     (define-key map "T" 'eprof-select-thread)
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
@@ -4981,6 +4983,31 @@ Show the timeline if it is not."
     (when (= (line-number-at-pos) 1)
       (forward-line 1))
     (move-to-column column)))
+
+(defun eprof-timeline-next-line (&optional n)
+  "Move down N threads, or up if N is negative.
+Stop at the first and last threads without complaining."
+  (interactive "^p")
+  (let ((n (or n 1))
+        (column (current-column)))
+    (while (and (/= n 0)
+                (let ((line (save-excursion
+                              (and (zerop (forward-line (if (> n 0) 1 -1)))
+                                   (text-property-not-all
+                                    (point) (line-end-position)
+                                    'eprof-thread nil)
+                                   (point)))))
+                  (when line
+                    (goto-char line)
+                    (move-to-column column)
+                    t)))
+      (setq n (if (> n 0) (1- n) (1+ n))))))
+
+(defun eprof-timeline-previous-line (&optional n)
+  "Move up N threads, or down if N is negative.
+Stop at the first and last threads without complaining."
+  (interactive "^p")
+  (eprof-timeline-next-line (- (or n 1))))
 
 (defun eprof--strip-slice-at-point ()
   "Return the index of the slice of time at point."

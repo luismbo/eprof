@@ -1527,6 +1527,45 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                 (should-not (eprof-state-ranges state)))))
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-timeline-line-motion ()
+  "Moving between the timeline's threads stops quietly at either end."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline t)
+        (eprof--side-trees t))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (with-current-buffer (eprof--buffer-name state 'timeline)
+              (should (eq (key-binding (kbd "C-n")) 'eprof-timeline-next-line))
+              (should (eq (key-binding (kbd "<up>"))
+                          'eprof-timeline-previous-line))
+              (let* ((column (1+ eprof--strip-label-width))
+                     (first (save-excursion
+                              (goto-char (text-property-not-all
+                                          (point-min) (point-max)
+                                          'eprof-thread nil))
+                              (line-number-at-pos)))
+                     (last (save-excursion
+                             (goto-char (previous-single-property-change
+                                         (point-max) 'eprof-thread))
+                             (line-number-at-pos))))
+                (should (< first last))
+                (goto-char (point-min))
+                (forward-line (1- first))
+                (move-to-column column)
+                (eprof-timeline-previous-line)
+                (should (= (line-number-at-pos) first))
+                (eprof-timeline-next-line 100)
+                (should (= (line-number-at-pos) last))
+                (should (= (current-column) column))
+                (eprof-timeline-next-line)
+                (should (= (line-number-at-pos) last))
+                (eprof-timeline-previous-line)
+                (should (= (line-number-at-pos) (1- last))))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-thread-lifetime ()
   "The timeline tells idle threads from those that did not exist."
   (cl-flet ((row (mode)
