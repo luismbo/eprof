@@ -2641,6 +2641,39 @@ PREDICATE is called in the buffer of the view to find the value."
                             :description (eprof--menu-option text predicate)
                             :transient t))
            ("C" "customize..." eprof-customize)])
+        (transient-define-prefix eprof--timeline-menu ()
+          "Commands of the timeline."
+          [["Time"
+            ("C-SPC" "start selecting" eprof-timeline-mark)
+            ("S-<left>" "select back" eprof-timeline-extend-backward)
+            ("S-<right>" "select forward" eprof-timeline-extend-forward)
+            ("RET" "zoom in" eprof-timeline-zoom)
+            ("u" "zoom out" eprof-timeline-zoom-out)
+            ("c" "clear" eprof-timeline-cancel)]
+           ["Threads"
+            ("SPC" "this one or all" eprof-timeline-select-thread)
+            ("T" "choose..." eprof-select-thread)]]
+          [["Views"
+            ("1" "call tree" eprof-timeline-run-in-view)
+            ("2" "flame graph" eprof-timeline-run-in-view)
+            ("3" "function list" eprof-timeline-run-in-view)
+            ("4" "stack chart" eprof-timeline-run-in-view)
+            ("5" "marker chart" eprof-timeline-run-in-view)
+            ("6" "marker table" eprof-timeline-run-in-view)
+            ("o" "go to view" eprof-other-view)
+            ("0" "hide timeline" eprof-timeline)]
+           ["Samples"
+            ("/" "filter..." eprof-filter)
+            ("s" "search..." eprof-search)
+            ("H" eprof-toggle-hidden-frames
+             :if eprof--menu-hideable
+             :description eprof--menu-hide-text)]
+           ["Profile"
+            ("G" "fetch again" eprof-timeline-run-in-view)
+            ("L" "load..." eprof-timeline-run-in-view)
+            ("E" "export..." eprof-timeline-run-in-view)
+            ("," "display..." eprof-timeline-run-in-view)
+            ("h" "all keys" describe-mode)]])
         (transient-define-prefix eprof--menu ()
           "Commands of the profile views."
           [["Views"
@@ -2724,6 +2757,15 @@ Without transient, which Emacs 27 lacks, describe the mode instead."
   (if (require 'transient nil t)
       (progn (eprof--define-menus)
              (call-interactively 'eprof--menu))
+    (describe-mode)))
+
+(defun eprof-timeline-menu ()
+  "Show a menu of the timeline's commands.
+Without transient, which Emacs 27 lacks, describe the mode instead."
+  (interactive)
+  (if (require 'transient nil t)
+      (progn (eprof--define-menus)
+             (call-interactively 'eprof--timeline-menu))
     (describe-mode)))
 
 (defun eprof-transform-menu ()
@@ -4469,6 +4511,7 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map (kbd "C-SPC") 'eprof-timeline-mark)
     (define-key map (kbd "C-@") 'eprof-timeline-mark)
     (define-key map (kbd "C-g") 'eprof-timeline-cancel)
+    (define-key map "c" 'eprof-timeline-cancel)
     (define-key map (kbd "RET") 'eprof-timeline-zoom)
     (define-key map "u" 'eprof-timeline-zoom-out)
     (define-key map "l" 'eprof-timeline-zoom-out)
@@ -4491,7 +4534,8 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "0" 'eprof-timeline)
     (define-key map "o" 'eprof-other-view)
     (define-key map "q" 'eprof-timeline)
-    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "P" "G" "B" "?"))
+    (define-key map "?" 'eprof-timeline-menu)
+    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "P" "G" "B"))
       (define-key map key 'eprof-timeline-run-in-view))
     map)
   "Keymap of `eprof-timeline-mode'.")
@@ -4505,7 +4549,7 @@ when the thread did not exist, if the profile is of wall-clock time.
 Click a time, or move point to it, to see what the thread was doing
 then: the call tree, function table or graph below moves to it, without
 filtering anything.  The header line tells how much CPU the thread used.
-\\`C-g' clears this mark, and so does [clear] in the header line.
+\\`C-g' or \\`c' clears this mark, and so does [clear] in the header line.
 
 Drag with \\`mouse-1' to select a time range, or use \\`S-<left>' and
 \\`S-<right>', or press \\`C-SPC' and move: the profile views then show
@@ -4520,7 +4564,7 @@ thread.  The stack chart shows a single thread, which is then the one
 marked here, and clicking a time of another thread shows that one.
 
 The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
-\\`0' or \\`q' hides the timeline.
+\\`0' or \\`q' hides the timeline.  \\`?' shows a menu of these commands.
 
 \\{eprof-timeline-mode-map}"
   (setq truncate-lines t
@@ -4972,6 +5016,12 @@ Show the timeline if it is not."
       (when command
         (setq this-command command)
         (call-interactively command)))))
+
+(defun eprof--strip-call-in-view (command)
+  "Call COMMAND in the view under the timeline, as from a menu."
+  (eprof--strip-select-view)
+  (setq this-command command)
+  (call-interactively command))
 
 ;;; Selecting time and threads
 
@@ -6329,16 +6379,70 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 (defun eprof--menu-transforms-p ()
   (and eprof--state (eprof-state-transforms eprof--state) t))
 
-(easy-menu-define eprof-view-menu
-  (list eprof-view-mode-map eprof-graph-mode-map)
-  "Menu of the profile views."
-  `("Profile"
-    ["Call tree" eprof-call-tree]
+(defconst eprof--menu-views
+  '(["Call tree" eprof-call-tree]
     ["Flame graph" eprof-flame-graph]
     ["Function list" eprof-function-list]
     ["Stack chart" eprof-stack-chart]
     ["Marker chart" eprof-marker-chart]
-    ["Marker table" eprof-marker-table]
+    ["Marker table" eprof-marker-table])
+  "The views, in the Profile menu.")
+
+(defconst eprof--menu-full-frame
+  ["Full frame" eprof-toggle-full-frame
+   :style toggle
+   :selected (and eprof--state
+                  (eprof--full-frame-p eprof--state))]
+  "The full frame option, in the Profile menu.")
+
+(defconst eprof--menu-display
+  '("Display"
+    ["Flame graph bottom-up" eprof-flame-graph-toggle-orientation
+     :style toggle
+     :selected (eq eprof-flame-graph-orientation 'bottom-up)]
+    ["Callers and callees as flame graphs" eprof-toggle-callers-callees-graphs
+     :style toggle
+     :selected (eprof--side-graphs-p)]
+    ["Markers above the stack chart" eprof-toggle-chart-markers
+     :style toggle :selected eprof-chart-markers]
+    ["Lower-case names" eprof-toggle-downcase-names
+     :style toggle :selected eprof-downcase-names]
+    ["Highlight line" eprof-toggle-highlight-line
+     :style toggle :selected eprof-highlight-line]
+    ["Stripes" eprof-toggle-stripes
+     :style toggle :selected eprof-stripes]
+    "--"
+    ["Customize..." eprof-customize])
+  "The Display submenu of the Profile menu.")
+
+(defconst eprof--menu-hide-frames
+  ["Hide frames" eprof-toggle-hidden-frames
+   :label (format "Hide %s frames"
+                  (or (and eprof--state
+                           (eprof--hideable-label
+                            (eprof--profile)))
+                      "profiler"))
+   :style toggle
+   :active (and eprof--state
+                (eprof--hideable-label (eprof--profile)))
+   :selected (and eprof--state
+                  (eprof-state-hide eprof--state))]
+  "The option to hide frames, in the Profile menu.")
+
+(defconst eprof--menu-profile
+  '(["Fetch again" eprof-reload]
+    ["Load..." eprof-find-file]
+    ("Export"
+     ["To a file..." eprof-export]
+     ["Open in Firefox Profiler" eprof-firefox-profiler]
+     ["Open in speedscope" eprof-speedscope]))
+  "The commands about the whole profile, in the Profile menu.")
+
+(easy-menu-define eprof-view-menu
+  (list eprof-view-mode-map eprof-graph-mode-map)
+  "Menu of the profile views."
+  `("Profile"
+    ,@eprof--menu-views
     ["Timeline" eprof-timeline
      :style toggle
      :selected eprof-show-timeline
@@ -6347,10 +6451,7 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ["Go to timeline" eprof-other-view
      :active (and eprof--state
                   (eprof--times-known-p (eprof--profile)))]
-    ["Full frame" eprof-toggle-full-frame
-     :style toggle
-     :selected (and eprof--state
-                    (eprof--full-frame-p eprof--state))]
+    ,eprof--menu-full-frame
     "--"
     ("Transform"
      ["Focus on function" eprof-focus-function
@@ -6384,17 +6485,7 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ["Filter stacks..." eprof-filter]
     ["Search..." eprof-search]
     ["Thread..." eprof-select-thread]
-    ["Hide frames" eprof-toggle-hidden-frames
-     :label (format "Hide %s frames"
-                    (or (and eprof--state
-                             (eprof--hideable-label
-                              (eprof--profile)))
-                        "profiler"))
-     :style toggle
-     :active (and eprof--state
-                  (eprof--hideable-label (eprof--profile)))
-     :selected (and eprof--state
-                    (eprof-state-hide eprof--state))]
+    ,eprof--menu-hide-frames
     "--"
     ["Describe function" eprof-describe-function
      :active (not (derived-mode-p 'eprof-marker-mode))]
@@ -6437,33 +6528,59 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      "--"
      ["Sort table by next column" eprof-marker-cycle-sort
       :active (eq eprof--view 'marker-table)])
-    ("Display"
-     ["Flame graph bottom-up" eprof-flame-graph-toggle-orientation
-      :style toggle
-      :selected (eq eprof-flame-graph-orientation 'bottom-up)]
-     ["Callers and callees as flame graphs" eprof-toggle-callers-callees-graphs
-      :style toggle
-      :selected (eprof--side-graphs-p)]
-     ["Markers above the stack chart" eprof-toggle-chart-markers
-      :style toggle :selected eprof-chart-markers]
-     ["Lower-case names" eprof-toggle-downcase-names
-      :style toggle :selected eprof-downcase-names]
-     ["Highlight line" eprof-toggle-highlight-line
-      :style toggle :selected eprof-highlight-line]
-     ["Stripes" eprof-toggle-stripes
-      :style toggle :selected eprof-stripes]
-     "--"
-     ["Customize..." eprof-customize])
+    ,eprof--menu-display
     "--"
-    ["Fetch again" eprof-reload]
-    ["Load..." eprof-find-file]
-    ("Export"
-     ["To a file..." eprof-export]
-     ["Open in Firefox Profiler" eprof-firefox-profiler]
-     ["Open in speedscope" eprof-speedscope])
+    ,@eprof--menu-profile
     ["All commands..." eprof-menu]
     "--"
     ["Quit" eprof-quit]))
+
+(defun eprof--menu-in-view (item)
+  "Return the menu ITEM, a submenu or a list of items, made to run its
+commands in the view under the timeline.
+Show the key of a command if the timeline passes it on to the view: the
+menu cannot find it, as the key runs `eprof-timeline-run-in-view'."
+  (cond ((vectorp item)
+         (let ((command (aref item 1)))
+           (if (not (and command (symbolp command)))
+               item
+             (let ((key (where-is-internal command eprof-view-mode-map t)))
+               (vconcat
+                (list (aref item 0)
+                      `(eprof--strip-call-in-view ',command))
+                (and key
+                     (eq (lookup-key eprof-timeline-mode-map key)
+                         'eprof-timeline-run-in-view)
+                     (list :keys (key-description key)))
+                (substring item 2))))))
+        ((consp item) (mapcar #'eprof--menu-in-view item))
+        (t item)))
+
+(easy-menu-define eprof--timeline-menu-bar eprof-timeline-mode-map
+  "Menu of the timeline."
+  `("Profile"
+    ,@(eprof--menu-in-view eprof--menu-views)
+    ["Hide timeline" eprof-timeline]
+    ["Go to view" eprof-other-view]
+    ,(eprof--menu-in-view eprof--menu-full-frame)
+    "--"
+    ["Start selecting" eprof-timeline-mark]
+    ["Zoom into selection" eprof-timeline-zoom]
+    ["Undo selection or zoom" eprof-timeline-zoom-out]
+    ["Clear mark or selection" eprof-timeline-cancel]
+    "--"
+    ["Only this thread, or all" eprof-timeline-select-thread]
+    ["Thread..." eprof-select-thread]
+    ["Filter stacks..." eprof-filter]
+    ["Search..." eprof-search]
+    ,eprof--menu-hide-frames
+    "--"
+    ,(eprof--menu-in-view eprof--menu-display)
+    "--"
+    ,@(eprof--menu-in-view eprof--menu-profile)
+    ["All commands..." eprof-timeline-menu]
+    "--"
+    ,(eprof--menu-in-view ["Quit" eprof-quit])))
 
 ;;;;; Export and import
 

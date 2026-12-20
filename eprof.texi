@@ -364,8 +364,8 @@ In the timeline, clicking a time of a thread, or moving point to it,
 moves the view below to what the thread was doing then, without
 filtering anything: the call tree expands to that stack, and flame
 graphs highlight it.  The header line tells what was running, and how
-much CPU the thread used; @kbd{C-g} or @samp{[clear]} in the header line
-clears the mark.  The line of a thread is blank when it was idle.
+much CPU the thread used; @kbd{C-g}, @kbd{c} or @samp{[clear]} in the
+header line clears the mark.  The line of a thread is blank when it was idle.
 Profiling wall-clock time samples idle threads too, and so shows what
 they were waiting for, and gives a grey background to the time when a
 thread did not exist.
@@ -382,7 +382,8 @@ for these too, and tells the average CPU usage in the selection.
 Clicking a thread's name, or @kbd{SPC}, shows only its samples;
 @samp{[all threads]} in the header line, or @kbd{SPC} again, shows those
 of every thread.  The stack chart shows a single thread, the busiest one if
-none was selected, and the timeline then marks that one.
+none was selected, and the timeline then marks that one.  @kbd{?} in the
+timeline shows a menu of its commands.
 
 Samples do not tell when something began, and there are none during
 garbage collection.  For that there are @dfn{markers}, which some

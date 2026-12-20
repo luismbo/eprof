@@ -1528,7 +1528,8 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
         (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-timeline-line-motion ()
-  "Moving between the timeline's threads stops quietly at either end."
+  "Moving between the timeline's threads stops quietly at either end.
+Its menu is its own."
   (let ((state (eprof-tests--timed-state))
         (eprof-show-timeline t)
         (eprof--side-trees t))
@@ -1541,6 +1542,18 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
               (should (eq (key-binding (kbd "C-n")) 'eprof-timeline-next-line))
               (should (eq (key-binding (kbd "<up>"))
                           'eprof-timeline-previous-line))
+              ;; Its own menu, not the view's, and c as in the menu.
+              (should (eq (key-binding "?") 'eprof-timeline-menu))
+              (should (eq (key-binding "c") 'eprof-timeline-cancel))
+              (should (key-binding [menu-bar Profile]))
+              ;; Its menu runs the views' commands in the view.
+              (should (equal (eprof--menu-in-view
+                              '(["Flame graph" eprof-flame-graph] "--"))
+                             '(["Flame graph"
+                                (eprof--strip-call-in-view
+                                 'eprof-flame-graph)
+                                :keys "2"]
+                               "--")))
               (let* ((column (1+ eprof--strip-label-width))
                      (first (save-excursion
                               (goto-char (text-property-not-all
