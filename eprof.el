@@ -5841,7 +5841,7 @@ taken inside the markers that match the search, or have the same name.
   "Column the marker table is sorted by: `start', `duration' or `name'.")
 
 (defvar-local eprof--marker-echoed nil
-  "The marker that `eprof--marker-echo' last described.")
+  "The text that `eprof--marker-echo' last showed.")
 
 (defconst eprof--marker-table-limit 2000
   "The most lines of the marker table, as drawing many is slow.")
@@ -5851,15 +5851,18 @@ taken inside the markers that match the search, or have the same name.
       (user-error "No marker at point")))
 
 (defun eprof--marker-echo ()
-  "Describe the box at point in the echo area, if point moved to it."
+  "Describe the box at point in the echo area.
+Do nothing when the echo area shows another message, as each command
+clears the echo area."
   (when (eq eprof--view 'marker-chart)
-    (let ((marker (get-text-property (point) 'eprof-marker)))
-      (unless (eq marker eprof--marker-echoed)
-        (setq eprof--marker-echoed marker)
-        (when marker
-          (let ((message-log-max nil))
-            (message "%s" (eprof--marker-text (eprof--profile)
-                                                    marker))))))))
+    (let ((marker (get-text-property (point) 'eprof-marker))
+          (current (current-message)))
+      (when (and marker
+                 (or (null current) (equal current eprof--marker-echoed)))
+        (let ((text (eprof--marker-text (eprof--profile) marker))
+              (message-log-max nil))
+          (setq eprof--marker-echoed text)
+          (message "%s" text))))))
 
 (defun eprof-marker-zoom ()
   "Show only the time that the marker at point took, in every view."

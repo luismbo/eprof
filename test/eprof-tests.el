@@ -2318,6 +2318,36 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                 (should-error (eprof-marker-zoom) :type 'user-error)))
           (eprof-tests--kill-buffers))))))
 
+(ert-deftest eprof-marker-echo ()
+  "The marker at point is described after every command, if the echo
+area shows no other message."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (shown nil)
+        (current nil))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'marker-chart state)
+            (goto-char (text-property-not-all (point-min) (point-max)
+                                              'eprof-marker nil))
+            (cl-letf (((symbol-function 'message)
+                       (lambda (_format text) (push text shown) text))
+                      ((symbol-function 'current-message)
+                       (lambda () current)))
+              (eprof--marker-echo)
+              (should (= (length shown) 1))
+              ;; Moving within the marker, after the echo area was
+              ;; cleared or while it still shows the description.
+              (forward-char)
+              (eprof--marker-echo)
+              (setq current (car shown))
+              (eprof--marker-echo)
+              (should (= (length shown) 3))
+              (should (equal (nth 0 shown) (nth 2 shown)))
+              (setq current "Something else")
+              (eprof--marker-echo)
+              (should (= (length shown) 3))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-chart-markers ()
   "Traced calls and marked code are above the stack chart's stacks."
   (let ((state (eprof--make-state (eprof-tests--marked-profile)
