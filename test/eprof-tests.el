@@ -2220,6 +2220,33 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                   (eprof-pop-transform)))))
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-marker-highlight ()
+  "The highlight of the marker chart's current line leaves its boxes alone."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (eprof-highlight-line t))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'marker-chart state)
+            (goto-char (point-min))
+            (dotimes (_ 3)
+              (eprof-next-marker)
+              (hl-line-highlight)
+              (let ((boxes 0))
+                (should (eq (get-char-property (line-beginning-position) 'face)
+                            hl-line-face))
+                (cl-loop for pos from (line-beginning-position)
+                         below (line-end-position)
+                         when (get-text-property pos 'eprof-marker)
+                         do (cl-incf boxes)
+                         (should (equal (get-char-property pos 'face)
+                                        (get-text-property pos 'face))))
+                (should (> boxes 0))))
+            ;; Without markers, there are no names.
+            (eprof-search "nothing")
+            (should-not eprof--marker-label-width)
+            (hl-line-highlight))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-marker-transform-keys ()
   "The marker views have the commands of markers, not those of functions."
   (with-temp-buffer

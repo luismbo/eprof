@@ -5795,7 +5795,21 @@ timeline, and \\`[' and \\`]' just where the selection starts and ends.
 search, or have the same name.  \\`TAB' moves to the next box.
 
 \\{eprof-marker-chart-mode-map}"
+  (setq-local hl-line-range-function #'eprof--marker-highlight-range)
   (add-hook 'window-size-change-functions #'eprof--marker-resized nil t))
+
+(defvar-local eprof--marker-label-width nil
+  "The width of the names on the left of the marker chart, if it has any.")
+
+(defun eprof--marker-highlight-range ()
+  "Return the part of the marker chart's current line to highlight.
+That is the name on the left.  The boxes are just backgrounds, which the
+highlight would hide, or be hard to tell from."
+  (cons (line-beginning-position)
+        (if eprof--marker-label-width
+            (min (line-end-position)
+                 (+ (line-beginning-position) eprof--marker-label-width))
+          (line-beginning-position 2))))
 
 (defvar eprof-marker-table-mode-map
   (let ((map (make-sparse-keymap)))
@@ -6085,6 +6099,7 @@ Line it up with the timeline, if that is above."
                                 (lambda (a b) (and (car a) (not (car b))))))
     (erase-buffer)
     (eprof--setup-lines)
+    (setq eprof--marker-label-width nil)
     (if (null markers)
         (eprof--insert-no-markers state)
       (let* ((layout (eprof--marker-chart-layout state))
@@ -6098,7 +6113,8 @@ Line it up with the timeline, if that is above."
              (range (eprof--chart-range state)))
         ;; The graphs and the timeline have no left fringe.
         (when aligned (set-window-fringes window 0 nil))
-        (setq eprof--marker-layout layout)
+        (setq eprof--marker-layout layout
+              eprof--marker-label-width width)
         (insert (propertize (concat (make-string width ?\s)
                                     (eprof--strip-ruler profile range
                                                               columns))
