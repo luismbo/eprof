@@ -782,6 +782,8 @@ unless these are all in upper case."
         (eprof-downcase-names t)
         (eprof-stripes t)
         (eprof-highlight-line t)
+        ;; Batch mode does not know the colors.
+        (frame-background-mode 'light)
         (buffer (get-buffer-create " *eprof-test*")))
     (unwind-protect
         (with-current-buffer buffer
@@ -816,6 +818,10 @@ unless these are all in upper case."
             (should (nth 1 backgrounds))
             (should-not (nth 2 backgrounds))
             (should (nth 3 backgrounds)))
+          ;; Without knowing whether the background is dark, no stripes.
+          (should (eprof--stripe-face))
+          (let ((frame-background-mode nil))
+            (should-not (eprof--stripe-face)))
           (let ((eprof-highlight-line nil)
                 (eprof-stripes nil))
             (eprof--tree-refresh)

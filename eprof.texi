@@ -469,7 +469,10 @@ default), so that the numbers of a deep node are easy to find.
 Give every other line of call trees and the function table a different
 background (on by default).  It comes from the face @code{eprof-stripe-face} if
 that has a background, and otherwise from shading the default
-background a little toward the foreground, which suits any theme.
+background a little toward the foreground, which suits any theme.  If
+a terminal does not tell Emacs its colors, there are stripes only if
+it, or @code{frame-background-mode}, says whether its background is
+dark or light.
 @end table
 
 

@@ -131,7 +131,10 @@ table, to make it easier to read the numbers of a deeply nested node."
 
 (defcustom eprof-stripes t
   "Whether to draw every other line of call trees and the function table
-with a different background, from face `eprof-stripe-face'."
+with a different background, from face `eprof-stripe-face'.
+If that face has no background, and the terminal does not tell Emacs
+its colors, there are stripes only if `frame-background-mode' is set
+or the terminal says whether its background is dark."
   :type 'boolean
   :set #'eprof--set-and-refresh
   :initialize #'custom-initialize-default
@@ -2882,21 +2885,25 @@ See `eprof-stripes' and `eprof-stripe-face'."
       (if (face-background 'eprof-stripe-face nil t)
           (append '(:inherit eprof-stripe-face) extend)
         ;; Move the default background 6% of the way to the foreground.
-        (let ((bg (color-name-to-rgb (face-background 'default nil t)))
-              (fg (color-name-to-rgb (face-foreground 'default nil t))))
-          (append
-           (list :background
-                 (if (and bg fg)
-                     (apply #'color-rgb-to-hex
-                            (append (cl-mapcar (lambda (b f)
-                                                 (+ b (* 0.06 (- f b))))
-                                               bg fg)
-                                    '(2)))
-                   ;; The colors are unknown, as in some terminals.
-                   (if (eq (frame-parameter nil 'background-mode) 'dark)
-                       "gray15"
-                     "gray93")))
-           extend))))))
+        (let* ((bg (color-name-to-rgb (face-background 'default nil t)))
+               (fg (color-name-to-rgb (face-foreground 'default nil t)))
+               (mode (frame-terminal-default-bg-mode (selected-frame)))
+               (background
+                (cond ((and bg fg)
+                       (apply #'color-rgb-to-hex
+                              (append (cl-mapcar (lambda (b f)
+                                                   (+ b (* 0.06 (- f b))))
+                                                 bg fg)
+                                      '(2))))
+                      ;; The colors are unknown, as in some terminals.
+                      ;; Unless the user or the terminal said whether
+                      ;; the background is dark, Emacs guesses that it
+                      ;; is light, and a light stripe on a dark
+                      ;; terminal would hide the text.
+                      ((eq mode 'dark) "gray15")
+                      ((eq mode 'light) "gray93"))))
+          (and background
+               (append (list :background background) extend)))))))
 
 (defun eprof--setup-lines ()
   "Turn line highlighting on or off, as `eprof-highlight-line' says."
