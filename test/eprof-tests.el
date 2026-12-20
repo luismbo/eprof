@@ -1545,6 +1545,7 @@ Its menu is its own."
               ;; Its own menu, not the view's, and c as in the menu.
               (should (eq (key-binding "?") 'eprof-timeline-menu))
               (should (eq (key-binding "c") 'eprof-timeline-cancel))
+              (should (eq (key-binding "q") 'eprof-timeline-run-in-view))
               (should (key-binding [menu-bar Profile]))
               ;; Its menu runs the views' commands in the view.
               (should (equal (eprof--menu-in-view
@@ -1953,6 +1954,13 @@ Its menu is its own."
               (select-window (get-buffer-window main))
               (should (= (length (eprof--buffers state)) 2))
               (eprof-quit)
+              (should (equal (eprof--buffers state) (list main)))
+              (should-not (get-buffer-window main))
+              ;; And q in the timeline quits the view too.
+              (eprof--show 'tree state)
+              (select-window (get-buffer-window
+                              (eprof--buffer-name state 'timeline)))
+              (execute-kbd-macro "q")
               (should (equal (eprof--buffers state) (list main)))
               (should-not (get-buffer-window main))))
         (eprof-tests--kill-buffers)))))

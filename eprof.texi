@@ -440,8 +440,8 @@ all this is left out, and whatever ran after a garbage collection seems
 to have taken that long when profiling wall-clock time.
 
 @kbd{q} quits the view, along with its timeline, callers and callees and
-function description; in the callers and callees, it goes back to the
-function list.  If the profile takes up the whole frame, the windows
+function description, and so does it in the timeline; in the callers and
+callees, it goes back to the function list.  If the profile takes up the whole frame, the windows
 from before come back, unless others were opened since.
 
 The views have a @samp{Profile} menu in the menu bar, whose

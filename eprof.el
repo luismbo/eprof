@@ -2673,7 +2673,8 @@ PREDICATE is called in the buffer of the view to find the value."
             ("L" "load..." eprof-timeline-run-in-view)
             ("E" "export..." eprof-timeline-run-in-view)
             ("," "display..." eprof-timeline-run-in-view)
-            ("h" "all keys" describe-mode)]])
+            ("h" "all keys" describe-mode)
+            ("q" "quit" eprof-timeline-run-in-view)]])
         (transient-define-prefix eprof--menu ()
           "Commands of the profile views."
           [["Views"
@@ -4533,9 +4534,9 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "H" 'eprof-toggle-hidden-frames)
     (define-key map "0" 'eprof-timeline)
     (define-key map "o" 'eprof-other-view)
-    (define-key map "q" 'eprof-timeline)
     (define-key map "?" 'eprof-timeline-menu)
-    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "P" "G" "B"))
+    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "P" "G" "B"
+                   "q"))
       (define-key map key 'eprof-timeline-run-in-view))
     map)
   "Keymap of `eprof-timeline-mode'.")
@@ -4564,7 +4565,8 @@ thread.  The stack chart shows a single thread, which is then the one
 marked here, and clicking a time of another thread shows that one.
 
 The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
-\\`0' or \\`q' hides the timeline.  \\`?' shows a menu of these commands.
+\\`0' hides the timeline, and \\`q' quits the view along with it.  \\`?' shows
+a menu of these commands.
 
 \\{eprof-timeline-mode-map}"
   (setq truncate-lines t
