@@ -337,8 +337,8 @@ In flame graphs and stack charts, @kbd{RET} or @kbd{mouse-1} zooms
 into a frame, @kbd{u} or @kbd{^} zooms out, @kbd{t} resets the zoom,
 @kbd{[} (or @kbd{l}) and @kbd{]} go back and forward through zooms,
 @kbd{n} and @kbd{p} move between frames, and @kbd{i} draws the flame
-graph top-down (outermost frame on top, as the Firefox Profiler does) or
-bottom-up (as classic flame graphs do).  They are redrawn when their
+graph bottom-up (outermost frame at the bottom, as classic flame graphs
+do) or top-down (as the Firefox Profiler does).  They are redrawn when their
 window changes width.
 
 In the call tree, @kbd{TAB} or @kbd{RET} expands or collapses a node,
@@ -457,7 +457,7 @@ Show markers above the stack chart (on by default), as @kbd{e} does.
 Make profiles take up the whole frame when they are opened (off by
 default), as @kbd{z} does.
 @item eprof-flame-graph-orientation
-@code{top-down} (the default) or @code{bottom-up}.
+@code{bottom-up} (the default) or @code{top-down}.
 @item eprof-downcase-names
 In profiles of Common Lisp, show the names of functions in lower case,
 except for symbols between bars, and strings that are not all in upper

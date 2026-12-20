@@ -109,14 +109,14 @@ of foreign functions."
   :initialize #'custom-initialize-default
   :group 'eprof)
 
-(defcustom eprof-flame-graph-orientation 'top-down
+(defcustom eprof-flame-graph-orientation 'bottom-up
   "How the flame graph is drawn.
-`top-down' puts the outermost frame on the top row, as the Firefox
-Profiler does (an icicle graph); `bottom-up' puts it on the bottom row,
-as classic flame graphs do.  In the function list, callers always grow
+`bottom-up' puts the outermost frame on the bottom row, as classic flame
+graphs do; `top-down' puts it on the top row, as the Firefox Profiler
+does (an icicle graph).  In the function list, callers always grow
 upward and callees downward from the selected function."
-  :type '(choice (const :tag "Top-down (icicle)" top-down)
-                 (const :tag "Bottom-up (flames)" bottom-up))
+  :type '(choice (const :tag "Bottom-up (flames)" bottom-up)
+                 (const :tag "Top-down (icicle)" top-down))
   :set #'eprof--set-and-refresh
   :initialize #'custom-initialize-default
   :group 'eprof)

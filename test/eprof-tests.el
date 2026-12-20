@@ -2341,8 +2341,11 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
                 (should (text))
                 (eprof--show view state)
                 (should-not (text))
+                ;; A bottom-up flame graph's spacer may be there.
                 (should-not (cl-some (lambda (overlay)
-                                       (overlay-get overlay 'before-string))
+                                       (and (overlay-get overlay 'before-string)
+                                            (not (memq overlay
+                                                       eprof-flamegraph--spacers))))
                                      (overlays-in (point-min) (point-max))))))
           (set-default 'eprof-chart-markers t)
           (eprof-tests--kill-buffers))))))

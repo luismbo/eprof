@@ -35,8 +35,9 @@
 ;; `M-x eprof-flamegraph-find-profile' opens a profile previously saved with
 ;; `profiler-report-write-profile', or a folded-stacks file.
 ;;
-;; The graph is drawn top-down ("icicle" orientation): the outermost frame
-;; (bottom of the call stack) is the top row, and the stack grows downward.
+;; The graph is drawn bottom-up, as classic flame graphs are: the outermost
+;; frame (bottom of the call stack) is the bottom row, and the stack grows
+;; upward.  `eprof-flamegraph-orientation' can turn it upside down.
 ;; Each box's width is proportional to the number of samples (or bytes, for
 ;; memory profiles) collected while that frame was on the stack.
 ;;
@@ -98,12 +99,12 @@ FILE:LINE location.  If nil, paths are resolved against the directory of
 the data file the graph was loaded from."
   :type '(choice (const :tag "Data file's directory" nil) directory))
 
-(defcustom eprof-flamegraph-orientation 'top-down
+(defcustom eprof-flamegraph-orientation 'bottom-up
   "Which way the stacks grow in a flame graph.
-`top-down' (an \"icicle\" graph) puts the outermost frame on the top row;
-`bottom-up' (a classic \"flame\" graph) puts it on the bottom row."
-  :type '(choice (const :tag "Top-down (icicle)" top-down)
-                 (const :tag "Bottom-up (flame)" bottom-up)))
+`bottom-up' (a classic \"flame\" graph) puts the outermost frame on the
+bottom row; `top-down' (an \"icicle\" graph) puts it on the top row."
+  :type '(choice (const :tag "Bottom-up (flame)" bottom-up)
+                 (const :tag "Top-down (icicle)" top-down)))
 
 (defcustom eprof-flamegraph-call-site-threshold 0.02
   "Minimum share of a frame's samples for a callee to appear in its snippet.
