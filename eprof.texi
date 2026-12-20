@@ -294,7 +294,8 @@ Transforms rewrite the sampled stacks, and pile up, as in the Firefox
 Profiler, whose keys they use.  The header line lists them as
 breadcrumbs: clicking one goes back to it.  When they do not fit, the
 middle ones are replaced by an ellipsis, which offers them in a menu.
-@kbd{x} shows a menu of the transforms.
+@kbd{x} shows a menu of the transforms.  All but @kbd{k} are about
+functions, and not available in the marker views.
 
 @table @kbd
 @kbditem{F, eprof-focus-subtree}
@@ -316,6 +317,9 @@ Collapse direct recursive calls of the function.
 @kbditem{C, eprof-collapse-group}
 Collapse consecutive frames from the function's group, such as its
 package or library, into one.
+@item k
+In the marker views, keep only the samples taken inside markers; see
+below.
 @kbditem{DEL, eprof-pop-transform}
 Undo the last transform, or if there is none, the timeline's selection
 or last zoom; with a prefix argument, all of them.
@@ -387,9 +391,9 @@ which stop every thread, calls to traced functions, and intervals that
 the program marked.
 
 The marker chart and table show them, for the selected thread and time
-range; @kbd{s} shows only those whose name matches.  In the chart,
-@kbd{TAB} and @kbd{S-TAB} move between them, and in the table, @kbd{O}
-changes the sort column.  These keys use the marker at point to choose
+range.  The keys for functions do nothing there.  @kbd{s} shows only
+those whose name matches.  In the chart, @kbd{TAB} and @kbd{S-TAB} move
+between them, and in the table, @kbd{O} changes the sort column.  These keys use the marker at point to choose
 the time that every view shows, as does the menu that the right mouse
 button opens:
 
@@ -407,11 +411,24 @@ one to the other.
 @item ]
 @itemx @{
 End the selection where the marker ends, or where it starts.
+@kbditem{k, eprof-marker-keep-samples}
+Show only the samples taken inside every marker that matches the search,
+or without a search, every marker with that name; see below.
 @kbditem{u, eprof-marker-zoom-out}
 Undo the selection, or else the last zoom.
 @kbditem{w, eprof-marker-copy-description}
 Copy the marker's description.
 @end table
+
+@kbd{k} answers questions such as where the time goes while handling
+requests, when there are many, with other things in between: if the
+program marks each, or the function that handles them is traced, search
+for them with @kbd{s} and press @kbd{k}, and the call tree adds them all
+up.  Each thread keeps the samples taken inside its own markers.  This is
+a transform, listed with the others in the header line, and @kbd{DEL}
+undoes it; changing the search later does not change it.  Markers that
+took much less than the time between samples will have few or none, so
+this needs many of them to mean something.
 
 The stack chart has boxes for garbage collections, and shows the other
 markers above the stacks, as an outline of the program.  The timeline

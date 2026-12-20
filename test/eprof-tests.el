@@ -530,7 +530,8 @@ function names, outermost first."
   (should (eq (lookup-key eprof-view-common-map "E") 'eprof-export-menu))
   (should (eq (lookup-key eprof-view-common-map ",") 'eprof-display-menu))
   (should (eq (lookup-key eprof-view-common-map "L") 'eprof-find-file))
-  (dolist (map (list eprof-export-map eprof-display-map eprof-transform-map))
+  (dolist (map (list eprof-export-map eprof-display-map eprof-transform-map
+                     eprof-marker-transform-map))
     (map-keymap (lambda (_key command) (should (commandp command))) map))
   (dolist (key '("z" "|" "e"))
     (should (eq (lookup-key eprof-display-map key)
@@ -2119,6 +2120,128 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
               (eprof-marker-select)
               (should (equal (eprof-state-preview state) '(20000 . 20001)))))
         (eprof-tests--kill-buffers)))))
+
+;; In both threads, samples are at 10, 20, 30, 70, 80, 90 and 100 ms.
+(ert-deftest eprof-inside-markers ()
+  "Samples can be kept by the markers they were taken inside of."
+  (let* ((profile (eprof-tests--marked-profile
+                   :markers '((:user 0 "Request" 12000 20000 nil)
+                              (:user 0 "Request" 15000 31000 nil)
+                              (:gc 0 "GC" 32000 68000 nil)
+                              (:user 0 "Request" 70000 80000 nil)
+                              (:user 0 "Request2" 85000 nil nil)
+                              (:user 0 "now" 90000 90000 nil)
+                              (:user 1 "Request" 95000 100000 nil))))
+         (state (eprof--make-state profile nil)))
+    (cl-flet ((counts (range &rest transforms)
+                (setf (eprof-state-transforms state) transforms
+                      (eprof-state-ranges state) (and range (list range))
+                      (eprof-state-samples state) :none
+                      (eprof-state-chart state) :none)
+                (mapcar (lambda (sample)
+                          (cons (append (car sample) nil) (cdr sample)))
+                        (eprof--samples state)))
+              (chart ()
+                (mapcar #'cdr (eprof--chart-samples state))))
+      (should (equal (counts nil) '(((0) . 7) ((1) . 7))))
+      ;; The overlapping ones count once; 70 is when one starts.
+      (should (equal (counts nil '(inside-markers "Request" t))
+                     '(((0) . 3) ((1) . 1))))
+      (setf (eprof-state-thread state) 0)
+      (should (equal (chart) '((12000 20000 20000) (20000 30000 30000)
+                               (70000 80000 80000))))
+      (should (eprof--sample-stack state '([0] 80000 nil) 0))
+      (should-not (eprof--sample-stack state '([0] 90000 nil) 0))
+      (setf (eprof-state-thread state) nil)
+      ;; A search ignores case and finds parts of names.
+      (should (equal (counts nil '(inside-markers "request" nil))
+                     '(((0) . 5) ((1) . 1))))
+      (should (equal (counts nil '(inside-markers "foo, request2" nil))
+                     '(((0) . 2))))
+      ;; With a time range, with others, and with one about stacks.
+      (should (equal (counts '(70000 . 100001)
+                             '(inside-markers "Request" t))
+                     '(((0) . 1) ((1) . 1))))
+      (should (equal (counts nil '(inside-markers "Request" t)
+                             '(inside-markers "Request2" t))
+                     nil))
+      (should (equal (counts nil '(drop-function 1)
+                             '(inside-markers "Request" t))
+                     '(((0) . 3)))))))
+
+(ert-deftest eprof-marker-keep-samples ()
+  "The marker views can keep the samples inside markers."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (eprof-show-timeline t))
+    (save-window-excursion
+      (unwind-protect
+          (cl-flet ((total () (eprof--samples-total (eprof--samples state)))
+                    (go (name)
+                      (goto-char (point-min))
+                      (while (not (equal (nth 2 (get-text-property
+                                                 (point) 'eprof-marker))
+                                         name))
+                        (forward-char))))
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (dolist (view '(marker-chart marker-table))
+              (with-current-buffer (eprof--show view state)
+                (should (= (total) 14))
+                ;; Without a search, the name at point.
+                (go "FOO")
+                (eprof-marker-keep-samples)
+                (should (= (total) 1))
+                (should (equal (nth 2 (eprof--marker-at-point)) "FOO"))
+                ;; It isn't a function, even if it is named like one.
+                (should-error (eprof-focus-function) :type 'user-error)
+                (should (string-match-p "› Inside markers: FOO"
+                                        (eprof--breadcrumbs state)))
+                (should-error (eprof-marker-keep-samples) :type 'user-error)
+                (with-current-buffer (eprof--show 'stack-chart state)
+                  (should eprof--chart-leaves))
+                (eprof--show 'tree state)
+                (with-current-buffer (eprof--show view state)
+                  (eprof-pop-transform)
+                  (should (= (total) 14))
+                  (eprof-search "nothing")
+                  (should-error (eprof-marker-keep-samples) :type 'user-error)
+                  ;; The thread shown has none.
+                  (eprof-search "bar")
+                  (setf (eprof-state-thread state) 0)
+                  (should-error (eprof-marker-keep-samples) :type 'user-error)
+                  (should-not (eprof-state-transforms state))
+                  (setf (eprof-state-thread state) nil)
+                  (eprof-search "foo,bar")
+                  (eprof-marker-keep-samples)
+                  ;; BAR was still going at the end.
+                  (should (= (total) 4))
+                  (eprof-search "")
+                  (should (= (total) 4))
+                  (eprof-pop-transform)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-marker-transform-keys ()
+  "The marker views have the commands of markers, not those of functions."
+  (with-temp-buffer
+    (eprof-marker-table-mode)
+    (should (eq (key-binding "k") 'eprof-marker-keep-samples))
+    (should (eq (key-binding "x") 'eprof-transform-menu))
+    (map-keymap
+     (lambda (key command)
+       (unless (memq command '(eprof-pop-transform eprof-pop-to-transform))
+         (should (eq (key-binding (vector key)) 'undefined))))
+     eprof-transform-map)
+    (dolist (key '("=" "S" "v" "D" "M-."))
+      (should (eq (key-binding (kbd key)) 'undefined)))
+    (let ((used nil))
+      (cl-letf (((symbol-function 'eprof--open-menu)
+                 (lambda (_menu map _text) (setq used map))))
+        (eprof-transform-menu)
+        (should (eq used eprof-marker-transform-map))
+        (eprof-tree-mode)
+        (should (eq (key-binding "f") 'eprof-focus-function))
+        (eprof-transform-menu)
+        (should (eq used eprof-transform-map))))))
 
 (ert-deftest eprof-no-markers ()
   "Profiles from a Lisp that records no markers say so, and otherwise work."

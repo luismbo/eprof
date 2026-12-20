@@ -590,6 +590,8 @@ strip above the others.")
        (vconcat (nreverse frames))))
     (`(collapse-group ,group ,id)
      (eprof--collapse-group stack group id profile))
+    ;; This is about when the sample was taken: see `eprof--kept-times'.
+    (`(inside-markers . ,_) stack)
     (_ (error "Unknown transform: %S" transform))))
 
 (defun eprof--abbreviate (string width)
@@ -623,7 +625,10 @@ Function names are shortened to `eprof-breadcrumb-name-width'."
       (`(collapse-recursion ,f) (format "Collapse recursion: %s" (name f)))
       (`(collapse-direct-recursion ,f)
        (format "Collapse direct recursion only: %s" (name f)))
-      (`(collapse-group ,group ,_) (format "Collapse: %s" group)))))
+      (`(collapse-group ,group ,_) (format "Collapse: %s" group))
+      (`(inside-markers ,text ,_)
+       (format "Inside markers: %s"
+               (eprof--abbreviate text eprof-breadcrumb-name-width))))))
 
 (defun eprof--transform-samples (profile &rest args)
   "Return the samples of PROFILE that the view shows, as a list of
@@ -721,29 +726,41 @@ It has the digits needed to tell apart times STEP microseconds apart."
 The result is a vector of time ranges, in order, that do not overlap."
   (or (gethash profile eprof--pauses)
       (puthash profile
-               (let ((pauses '()))
-                 (cl-loop
-                  for (kind _ _ start end) across (eprof-profile-markers
-                                                   profile)
-                  when (and (eq kind :gc) end (> end start))
-                  do (if (and pauses (<= start (cdr (car pauses))))
-                         (setcdr (car pauses) (max end (cdr (car pauses))))
-                       (push (cons start end) pauses)))
-                 (vconcat (nreverse pauses)))
+               (eprof--merge-ranges
+                (cl-loop
+                 for (kind _ _ start end) across (eprof-profile-markers
+                                                  profile)
+                 when (and (eq kind :gc) end (> end start))
+                 collect (cons start end)))
                eprof--pauses)))
+
+(defun eprof--merge-ranges (ranges)
+  "Return RANGES, a list of time ranges sorted by start, as a vector.
+Merge those that overlap."
+  (let ((merged '()))
+    (cl-loop for (start . end) in ranges
+             do (if (and merged (<= start (cdr (car merged))))
+                    (setcdr (car merged) (max end (cdr (car merged))))
+                  (push (cons start end) merged)))
+    (vconcat (nreverse merged))))
+
+(defun eprof--range-index (ranges time)
+  "Return the index of the first of RANGES that ends after TIME.
+RANGES is as returned by `eprof--merge-ranges'.  If there is none, return
+its length."
+  (let ((low 0) (high (length ranges)))
+    (while (< low high)
+      (let ((middle (/ (+ low high) 2)))
+        (if (<= (cdr (aref ranges middle)) time)
+            (setq low (1+ middle))
+          (setq high middle))))
+    low))
 
 (defun eprof--pauses-between (profile start end)
   "Return the parts of PROFILE's GC pauses from START to END, as a list."
-  (let* ((pauses (eprof--pauses profile))
-         (low 0)
-         (high (length pauses)))
-    ;; Find the first one that ends after START.
-    (while (< low high)
-      (let ((middle (/ (+ low high) 2)))
-        (if (<= (cdr (aref pauses middle)) start)
-            (setq low (1+ middle))
-          (setq high middle))))
-    (cl-loop for i from low below (length pauses)
+  (let ((pauses (eprof--pauses profile)))
+    (cl-loop for i from (eprof--range-index pauses start)
+             below (length pauses)
              for (from . to) = (aref pauses i)
              while (< from end)
              collect (cons (max from start) (min to end)))))
@@ -788,18 +805,92 @@ and after one is there twice in a row, with the same TIME."
                                                 profile start end)
                             collect (list stack from to time)))))
 
-(defun eprof--samples-between (profile range)
+;;; The `inside-markers' transform keeps the samples taken during some
+;;; markers.  Unlike the others, it looks at their times, not stacks.
+
+(defun eprof--marker-matcher (text &optional exact)
+  "Return a predicate for the markers whose name matches TEXT.
+TEXT holds comma-separated terms, as in `eprof-search', but if EXACT is
+non-nil it is the whole name."
+  (if exact
+      (lambda (marker) (equal (nth 2 marker) text))
+    (let ((terms (mapcar #'regexp-quote
+                         (split-string text "," t "[ \t]+"))))
+      (lambda (marker)
+        (let ((case-fold-search t))
+          (cl-some (lambda (term) (string-match-p term (nth 2 marker)))
+                   terms))))))
+
+(defun eprof--marker-in-thread-p (marker thread)
+  "Whether MARKER is of THREAD.  GCs are in every one, as they stop them all."
+  (or (eq (nth 0 marker) :gc) (eql (nth 1 marker) thread)))
+
+(defun eprof--marker-times (profile text exact)
+  "Return when there were markers matching TEXT in each thread of PROFILE.
+The result is a vector with an element for each thread, as returned by
+`eprof--merge-ranges'.  See `eprof--marker-matcher' for EXACT."
+  (let ((markers (cl-remove-if-not (eprof--marker-matcher text exact)
+                                   (eprof-profile-markers profile)))
+        (times (make-vector (length (eprof-profile-threads profile)) nil)))
+    (dotimes (thread (length times))
+      (aset times thread
+            (eprof--merge-ranges
+             (cl-loop for marker across markers
+                      for start = (nth 3 marker)
+                      for end = (eprof--marker-end profile marker)
+                      ;; Nothing can be inside an instant.
+                      when (and (> end start)
+                                (eprof--marker-in-thread-p marker thread))
+                      collect (cons start end)))))
+    times))
+
+(defun eprof--kept-times (state)
+  "Return the times whose samples STATE's transforms keep.
+The result is a list, empty if they keep them all, of vectors as returned
+by `eprof--marker-times'.  Samples must be in the times of each."
+  (cl-loop for transform in (eprof-state-transforms state)
+           when (eq (car transform) 'inside-markers)
+           collect (eprof--marker-times (eprof-state-profile state)
+                                        (nth 1 transform)
+                                        (nth 2 transform))))
+
+(defun eprof--kept-range (kept thread time)
+  "Return the time range around TIME that KEPT has for THREAD, or nil.
+KEPT, as returned by `eprof--kept-times', must not be empty.  As samples
+stand for the time before them, one taken just when a marker starts is
+not inside, and one taken when it ends is."
+  (let ((from nil) (to nil))
+    (and (cl-loop for times in kept
+                  for ranges = (aref times thread)
+                  for i = (eprof--range-index ranges (- time 1))
+                  for range = (and (< i (length ranges)) (aref ranges i))
+                  always (and range (< (car range) time))
+                  do (setq from (max (car range) (or from (car range)))
+                           to (min (cdr range) (or to (cdr range)))))
+         (cons from to))))
+
+(defun eprof--samples-between (profile range &optional kept)
   "Return the samples of PROFILE for the time RANGE, as a vector.
-They are like `eprof-profile-samples', with those of the same
-thread and stack merged.  See `eprof--thread-samples-between'."
+If RANGE is nil, that is all of them.  They are like
+`eprof-profile-samples', with those of the same thread and stack merged.
+See `eprof--thread-samples-between'.  KEPT, if not empty, tells which
+to keep: see `eprof--kept-times'."
   (let ((result '()))
     (dotimes (thread (length (eprof-profile-threads profile)))
       (let ((table (make-hash-table :test 'eq)))
         (cl-loop for previous = nil then time
-                 for (stack nil nil time) in (eprof--thread-samples-between
-                                              profile thread range)
+                 for (stack time)
+                 in (if range
+                        (mapcar (lambda (sample)
+                                  (list (nth 0 sample) (nth 3 sample)))
+                                (eprof--thread-samples-between
+                                 profile thread range))
+                      (append (aref (eprof--thread-samples profile) thread)
+                              nil))
                  ;; Don't count twice those split by a GC.
-                 unless (eql time previous)
+                 unless (or (eql time previous)
+                            (and kept
+                                 (not (eprof--kept-range kept thread time))))
                  do (let ((same (gethash stack table)))
                       ;; Equal stacks are the same object: see
                       ;; `eprof-parse-profile'.
@@ -818,10 +909,11 @@ thread and stack merged.  See `eprof--thread-samples-between'."
       (setf (eprof-state-samples state)
             (eprof--transform-samples
              (eprof-state-profile state)
-             :samples (let ((range (eprof--range state)))
-                        (and range
+             :samples (let ((range (eprof--range state))
+                            (kept (eprof--kept-times state)))
+                        (and (or range kept)
                              (eprof--samples-between
-                              (eprof-state-profile state) range)))
+                              (eprof-state-profile state) range kept)))
              :thread (eprof-state-thread state)
              :hide (eprof-state-hide state)
              :transforms (reverse (eprof-state-transforms state))
@@ -958,8 +1050,18 @@ They are those of `eprof--timeline-thread', as a list of
     (setf (eprof-state-chart state)
           (let* ((profile (eprof-state-profile state))
                  (thread (eprof--timeline-thread state))
+                 (kept (eprof--kept-times state))
                  (samples (eprof--thread-samples-between
                            profile thread (eprof--chart-range state))))
+            (when kept
+              (setq samples
+                    (cl-loop
+                     for (stack start end time) in samples
+                     for range = (eprof--kept-range kept thread time)
+                     for from = (and range (max start (car range)))
+                     for to = (and range (min end (cdr range)))
+                     when (and range (< from to))
+                     collect (list stack from to time))))
             (eprof--transform-samples
              profile
              :samples (vconcat (mapcar (lambda (sample)
@@ -2004,14 +2106,6 @@ the root of the main call tree to the node at point, when there is one;
    ((derived-mode-p 'eprof-table-mode)
     (let ((f (get-text-property (point) 'eprof-function)))
       (when f (list :function f))))
-   ((derived-mode-p 'eprof-marker-mode)
-    ;; A traced function may have been sampled too.
-    (let* ((marker (get-text-property (point) 'eprof-marker))
-           (f (and (eq (nth 0 marker) :trace)
-                   (gethash (nth 2 marker)
-                            (eprof-profile-names
-                             (eprof--profile))))))
-      (when f (list :function f))))
    ((memq eprof--view '(flamegraph stack-chart))
     (let ((node (eprof-flamegraph-node-at-point)))
       (when node
@@ -2428,6 +2522,7 @@ Lisp, can do this."
 (defvar eprof-display-map)
 (defvar eprof-export-map)
 (defvar eprof-transform-map)
+(defvar eprof-marker-transform-map)
 
 (defun eprof--menu-buffer ()
   "Return the buffer a menu was opened from."
@@ -2494,16 +2589,22 @@ PREDICATE is called in the buffer of the view to find the value."
         (transient-define-prefix eprof--transform-menu ()
           "Transform the stacks shown by the profile views."
           [["Focus and merge"
+            :if-not eprof--menu-marker-p
             ("f" "focus function" eprof-focus-function)
             ("F" "focus call node" eprof-focus-subtree)
             ("m" "merge function" eprof-merge-function)
             ("M" "merge call node" eprof-merge-call-node)]
            ["Drop and collapse"
+            :if-not eprof--menu-marker-p
             ("d" "drop samples with function" eprof-drop-function)
             ("c" "collapse subtree" eprof-collapse-function-subtree)
             ("r" "collapse recursion" eprof-collapse-recursion)
             ("R" "collapse direct recursion" eprof-collapse-direct-recursion)
-            ("C" "collapse group" eprof-collapse-group)]])
+            ("C" "collapse group" eprof-collapse-group)]
+           ["Markers"
+            :if eprof--menu-marker-p
+            ("k" eprof-marker-keep-samples
+             :description eprof--marker-keep-text)]])
         (transient-define-prefix eprof--export-menu ()
           "Save the profile, or open it in other programs."
           ["Export"
@@ -2557,14 +2658,13 @@ PREDICATE is called in the buffer of the view to find the value."
             ("DEL" "undo transform" eprof-pop-transform)
             ("B" "undo several..." eprof-pop-to-transform)]
            ["Function at point"
+            :if-not eprof--menu-marker-p
             ("x" "transform..." eprof--transform-menu)
             ("=" "describe" eprof-describe-function)
             ("S" "callers and callees" eprof-callers-and-callees)
             ("v" "source" eprof-view-source)
             ("D" "disassemble" eprof-disassemble)
-            ;; There, `w' copies the marker's description.
-            ("w" "copy name" eprof-copy-function-name
-             :if-not eprof--menu-marker-p)]]
+            ("w" "copy name" eprof-copy-function-name)]]
           [["Call tree"
             :if eprof--menu-tree-p
             ("TAB" "expand or collapse" eprof-tree-toggle)
@@ -2592,6 +2692,7 @@ PREDICATE is called in the buffer of the view to find the value."
             ("}" "select from its end" eprof-marker-select-from-end)
             ("{" "select up to its start" eprof-marker-select-to-start)
             ("]" "select up to its end" eprof-marker-select-to-end)
+            ("x" "transform..." eprof--transform-menu)
             ("u" "undo selection or zoom" eprof-marker-zoom-out)
             ("w" "copy description" eprof-marker-copy-description)
             ("O" "sort by next column" eprof-marker-cycle-sort
@@ -2624,12 +2725,18 @@ Without transient, which Emacs 27 lacks, describe the mode instead."
 
 (defun eprof-transform-menu ()
   "Choose a transform to apply to the function or call node at point.
+In the marker views, offer the one about markers instead.
 Use a transient menu if available, otherwise read one key of
-`eprof-transform-map'."
+`eprof-transform-map', or `eprof-marker-transform-map'."
   (interactive)
-  (eprof--open-menu
-   'eprof--transform-menu eprof-transform-map
-   "Transform: f/F focus, m/M merge, d drop, c/r/R/C collapse, DEL undo, b back"))
+  (if (derived-mode-p 'eprof-marker-mode)
+      (eprof--open-menu
+       'eprof--transform-menu eprof-marker-transform-map
+       "Transform: k keep samples inside markers, DEL undo, b back")
+    (eprof--open-menu
+     'eprof--transform-menu eprof-transform-map
+     "Transform: f/F focus, m/M merge, d drop, c/r/R/C collapse, \
+DEL undo, b back")))
 
 (defun eprof-export-menu ()
   "Choose how to export the profile: to a file, or to another program.
@@ -2691,6 +2798,14 @@ l lower case, h highlight, s stripes; C customize"))
     (define-key map "b" 'eprof-pop-to-transform)
     map)
   "Keymap of the call tree transforms, with the Firefox Profiler's keys.")
+
+(defvar eprof-marker-transform-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "k" 'eprof-marker-keep-samples)
+    (define-key map (kbd "DEL") 'eprof-pop-transform)
+    (define-key map "b" 'eprof-pop-to-transform)
+    map)
+  "Keymap of the transforms of the marker views.")
 
 (defvar eprof-view-common-map
   (let ((map (make-sparse-keymap)))
@@ -5114,12 +5229,15 @@ See `eprof--sample-at'."
 (defun eprof--sample-stack (state sample thread)
   "Return the stack of SAMPLE, of THREAD, with STATE's transforms.
 Return nil if they or the filter leave it out."
-  (car (car (eprof--transform-samples
-             (eprof-state-profile state)
-             :samples (vector (vector (nth 0 sample) thread 1))
-             :hide (eprof-state-hide state)
-             :transforms (reverse (eprof-state-transforms state))
-             :filter (eprof-state-filter state)))))
+  (let ((kept (eprof--kept-times state)))
+    (and (or (null kept)
+             (eprof--kept-range kept thread (nth 1 sample)))
+         (car (car (eprof--transform-samples
+                    (eprof-state-profile state)
+                    :samples (vector (vector (nth 0 sample) thread 1))
+                    :hide (eprof-state-hide state)
+                    :transforms (reverse (eprof-state-transforms state))
+                    :filter (eprof-state-filter state)))))))
 
 (defun eprof--shown-stack (state sample thread)
   "Return the stack of SAMPLE, of THREAD, as STATE's views show it.
@@ -5444,20 +5562,16 @@ match the search, if any.  GCs are in every thread, as they stop them all."
          (range (eprof--range state))
          (thread (or thread (eprof-state-thread state)))
          (search (eprof-state-search state))
-         (terms (and search
-                     (mapcar #'regexp-quote
-                             (split-string search "," t "[ \t]+"))))
-         (case-fold-search t))
+         (matcher (and search (eprof--marker-matcher search))))
     (cl-loop for marker across (eprof-profile-markers profile)
-             for (kind in name start) = marker
-             when (and (or (null thread) (eq kind :gc) (eql in thread))
+             for start = (nth 3 marker)
+             when (and (or (null thread)
+                           (eprof--marker-in-thread-p marker thread))
                        (or (null range)
                            (and (< start (cdr range))
                                 (>= (eprof--marker-end profile marker)
                                     (car range))))
-                       (or (null terms)
-                           (cl-some (lambda (term) (string-match-p term name))
-                                    terms)))
+                       (or (null matcher) (funcall matcher marker)))
              collect marker)))
 
 (defun eprof--no-markers-text (state)
@@ -5644,8 +5758,13 @@ the box zoomed into."
     (define-key map "]" 'eprof-marker-select-to-end)
     (define-key map "{" 'eprof-marker-select-to-start)
     (define-key map "}" 'eprof-marker-select-from-end)
+    (define-key map "k" 'eprof-marker-keep-samples)
     (define-key map "w" 'eprof-marker-copy-description)
     (define-key map [mouse-3] 'eprof-marker-context-menu)
+    ;; There are only markers here, not functions.
+    (dolist (key '("f" "F" "m" "M" "d" "c" "r" "R" "C" "=" "S" "v" "D"))
+      (define-key map key 'undefined))
+    (define-key map (kbd "M-.") 'undefined)
     map)
   "Keys shared by the marker chart and the marker table.")
 
@@ -5672,7 +5791,8 @@ up several lines.  Unlike samples, these times are exact.
 \\`RET' on a box shows only the time that it took, in every view, and \\`u'
 or \\`DEL' undoes that.  \\`SPC' selects that time instead, as in the
 timeline, and \\`[' and \\`]' just where the selection starts and ends.
-\\`TAB' moves to the next box.
+\\`k' shows only the samples taken inside the boxes that match the
+search, or have the same name.  \\`TAB' moves to the next box.
 
 \\{eprof-marker-chart-mode-map}"
   (add-hook 'window-size-change-functions #'eprof--marker-resized nil t))
@@ -5692,8 +5812,9 @@ These are garbage collections, calls to traced functions, and intervals
 that the program marked.  \\`RET' shows only the time that the
 one at point took, in every view, and \\`u' or \\`DEL' undoes that.
 \\`SPC' selects that time instead, as in the timeline, and \\`[' and \\`]'
-just where the selection starts and ends.  \\`O', or clicking a column's
-title, sorts them.
+just where the selection starts and ends.  \\`k' shows only the samples
+taken inside the markers that match the search, or have the same name.
+\\`O', or clicking a column's title, sorts them.
 
 \\{eprof-marker-table-mode-map}")
 
@@ -5805,6 +5926,31 @@ is the most that can be selected."
   (eprof--marker-select nil (eprof--marker-end (eprof--profile)
                                                (eprof--marker-at-point))))
 
+(defun eprof-marker-keep-samples ()
+  "Show only the samples taken inside some markers, in every view.
+They are the markers that match the search, or without one, those with
+the same name as the marker at point.  Each thread keeps the samples
+inside its own markers.  This is a transform, and is undone like them."
+  (interactive)
+  (let* ((state (eprof--state))
+         (profile (eprof-state-profile state))
+         (search (eprof-state-search state))
+         (text (or search (nth 2 (eprof--marker-at-point))))
+         (transform (list 'inside-markers text (not search))))
+    (unless (eprof--times-known-p profile)
+      (user-error "%s" (eprof--no-times-text state "This")))
+    (let ((times (eprof--marker-times profile text (not search)))
+          (thread (eprof-state-thread state)))
+      (when (cl-every (lambda (ranges) (= (length ranges) 0)) times)
+        (user-error "No time was spent inside markers matching %s" text))
+      (when (and thread (= (length (aref times thread)) 0))
+        (user-error "Thread %s has no markers matching %s; %s shows others"
+                    (aref (eprof-profile-threads profile) thread) text
+                    (substitute-command-keys "\\[eprof-select-thread]"))))
+    (when (member transform (eprof-state-transforms state))
+      (user-error "Already showing only samples inside %s" text))
+    (eprof--push-transform transform)))
+
 (defun eprof-marker-copy-description ()
   "Copy the description of the marker at point to the kill ring."
   (interactive)
@@ -5813,6 +5959,15 @@ is the most that can be selected."
                                    (eprof--marker-at-point)))))
     (kill-new text)
     (message "Copied %s" text)))
+
+(defun eprof--marker-keep-text ()
+  "Say what `eprof-marker-keep-samples' would do, for menus."
+  (with-current-buffer (eprof--menu-buffer)
+    (let ((text (or (and eprof--state (eprof-state-search eprof--state))
+                    (nth 2 (get-text-property (point) 'eprof-marker)))))
+      (if text
+          (format "keep samples inside \"%s\"" (eprof--abbreviate text 16))
+        "keep samples inside markers"))))
 
 (defconst eprof--marker-menu
   '("Marker"
@@ -5823,6 +5978,11 @@ is the most that can be selected."
     ["Select from its end" eprof-marker-select-from-end]
     ["Select up to its start" eprof-marker-select-to-start]
     ["Select up to its end" eprof-marker-select-to-end]
+    "--"
+    ["Keep samples inside markers" eprof-marker-keep-samples
+     :label (concat "K" (substring (eprof--marker-keep-text) 1))
+     :active (and eprof--state
+                  (eprof--times-known-p (eprof--profile)))]
     "--"
     ["Undo selection or zoom" eprof-marker-zoom-out
      :active (and eprof--state (eprof--range eprof--state))]
@@ -6142,15 +6302,27 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
                     (eprof--full-frame-p eprof--state))]
     "--"
     ("Transform"
-     ["Focus on function" eprof-focus-function]
-     ["Focus on call node" eprof-focus-subtree]
-     ["Merge function" eprof-merge-function]
-     ["Merge call node" eprof-merge-call-node]
-     ["Drop samples with function" eprof-drop-function]
-     ["Collapse function's subtree" eprof-collapse-function-subtree]
-     ["Collapse recursion" eprof-collapse-recursion]
-     ["Collapse direct recursion" eprof-collapse-direct-recursion]
-     ["Collapse group" eprof-collapse-group])
+     ["Focus on function" eprof-focus-function
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Focus on call node" eprof-focus-subtree
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Merge function" eprof-merge-function
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Merge call node" eprof-merge-call-node
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Drop samples with function" eprof-drop-function
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Collapse function's subtree" eprof-collapse-function-subtree
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Collapse recursion" eprof-collapse-recursion
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Collapse direct recursion" eprof-collapse-direct-recursion
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ["Collapse group" eprof-collapse-group
+      :active (not (derived-mode-p 'eprof-marker-mode))]
+     "--"
+     ["Keep samples inside markers" eprof-marker-keep-samples
+      :active (derived-mode-p 'eprof-marker-mode)])
     ["Undo last transform" eprof-pop-transform
      :active (or (eprof--menu-transforms-p)
                  (and eprof--state
@@ -6173,11 +6345,16 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      :selected (and eprof--state
                     (eprof-state-hide eprof--state))]
     "--"
-    ["Describe function" eprof-describe-function]
-    ["Callers and callees" eprof-callers-and-callees]
-    ["Source" eprof-view-source]
-    ["Disassemble" eprof-disassemble]
-    ["Copy name" eprof-copy-function-name]
+    ["Describe function" eprof-describe-function
+     :active (not (derived-mode-p 'eprof-marker-mode))]
+    ["Callers and callees" eprof-callers-and-callees
+     :active (not (derived-mode-p 'eprof-marker-mode))]
+    ["Source" eprof-view-source
+     :active (not (derived-mode-p 'eprof-marker-mode))]
+    ["Disassemble" eprof-disassemble
+     :active (not (derived-mode-p 'eprof-marker-mode))]
+    ["Copy name" eprof-copy-function-name
+     :active (not (derived-mode-p 'eprof-marker-mode))]
     "--"
     ("Call tree"
      :visible (derived-mode-p 'eprof-tree-mode)
