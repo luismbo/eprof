@@ -411,17 +411,17 @@ Or a function that returns a count, its argument, as text.")
   "Return the header line for the current view."
   (let* ((root eprof-flamegraph--root)
          (zoomed (and root (profiler-calltree-entry root)))
-         (left (format " %s · %s · root: %s%s"
+         (left (format " %s · %s%s"
                        eprof-flamegraph--title
                        (eprof-flamegraph--format-count
                         eprof-flamegraph--grand-total eprof-flamegraph--unit)
                        (if zoomed
-                           (eprof-flamegraph--frame-display-name (profiler-calltree-entry root))
-                         "all")
-                       (if zoomed
-                           (format " (%s)" (eprof-flamegraph--percent
-                                            (profiler-calltree-count root)
-                                            eprof-flamegraph--grand-total))
+                           (format " · root: %s (%s)"
+                                   (eprof-flamegraph--frame-display-name
+                                    (profiler-calltree-entry root))
+                                   (eprof-flamegraph--percent
+                                    (profiler-calltree-count root)
+                                    eprof-flamegraph--grand-total))
                          ""))))
     (concat (string-replace "%" "%%" left)
             (when zoomed

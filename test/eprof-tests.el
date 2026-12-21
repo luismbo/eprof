@@ -828,6 +828,45 @@ unless these are all in upper case."
             (should-not hl-line-mode)))
       (kill-buffer buffer))))
 
+(ert-deftest eprof-selection ()
+  "The call tree and flame graph share the selected call node, which
+follows transforms."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            ;; main → a → b, selected elsewhere, shown in the graph.
+            (eprof--select state '(2 1 0))
+            (with-current-buffer (eprof--show 'flamegraph state)
+              (should (equal (eprof--calltree-key
+                              (eprof-flamegraph-node-at-point))
+                             '(2 1 0)))
+              (should (overlay-buffer eprof--selection-overlay))
+              (should (eq (key-binding (kbd "RET")) 'eprof-graph-return))
+              ;; Moving to main → a → c selects it.
+              (goto-char (cl-loop for node in (eprof--graph-stack-nodes
+                                               [0 1 3])
+                                  finally return
+                                  (eprof--graph-frame-position node)))
+              (eprof--graph-select-at-point)
+              (should (equal (eprof-state-selection state) '(3 1 0))))
+            ;; The tree goes there, and moving in it selects too.
+            (with-current-buffer (eprof--show 'tree state)
+              (should (equal (eprof--tree-key-at-point) '(3 1 0)))
+              (eprof--tree-goto-key '(1 0))
+              (eprof--tree-select-at-point)
+              (should (equal (eprof-state-selection state) '(1 0)))
+              ;; Focusing on main → a, a is at the root, still selected.
+              (eprof-focus-subtree)
+              (should (equal (eprof-state-selection state) '(1)))
+              (should (equal (eprof--tree-key-at-point) '(1)))
+              (eprof-pop-transform)
+              (should (equal (eprof-state-selection state) '(1 0)))
+              (should (equal (eprof--tree-key-at-point) '(1 0)))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-flame-graph-orientation ()
   "The flame graph can be drawn bottom-up, with downcased names."
   (progn
@@ -1798,7 +1837,7 @@ Its menu is its own."
                                                  strip))
                      (calls (profiler-calltree-children
                              eprof-flamegraph--top)))
-                (should (string-match-p "· 140 ms · " header-line-format))
+                (should (string-match-p "· 140 ms" header-line-format))
                 (should (string-match-p "gaps: no samples" header-line-format))
                 (should (equal eprof--chart-layout
                                (cons margin
@@ -1827,7 +1866,7 @@ Its menu is its own."
                 (should (car (window-margins)))
                 (eprof--show 'flamegraph state)
                 (should-not (car (window-margins)))
-                (should (string-match-p "· 7 samples · " header-line-format)))))
+                (should (string-match-p "· 7 samples" header-line-format)))))
         (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-graph-resize ()

@@ -191,6 +191,12 @@ It scrolls if there are more."
 The header lines of the views have it too, when they show only a range."
   :group 'eprof)
 
+(defface eprof-selection-face
+  '((t :background "black" :foreground "white" :weight bold))
+  "Face for the selected frame of a flame graph.
+The views share the selected call node: see `eprof--select'."
+  :group 'eprof)
+
 (defface eprof-spot-face
   '((t :background "#1a56c4" :foreground "white" :weight bold))
   "Face for the frames of a flame graph that were running at the time at
@@ -494,10 +500,14 @@ and point, kept while other views are shown: see
 timeline, each inside the next, and PREVIEW is the one selected there,
 or nil: see `eprof--range'.  BACKEND is the
 `eprof-backend' that the profile came from, or nil to make one from
-the profile's source: see `eprof--backend'."
+the profile's source: see `eprof--backend'.  SELECTION is the key of the
+selected call node, which the call tree and flame graph share, and
+SELECTION-HISTORY what it was before each transform: see
+`eprof--select'."
   profile backend (name "profile") (tree nil)
   (thread nil) (transforms nil) (filter nil) (search nil)
   (hide nil) (inverted nil) (selected nil)
+  (selection nil) (selection-history nil)
   (ranges nil) (preview nil)
   (samples :none) (chart :none))
 
@@ -1558,7 +1568,11 @@ transforms changed in between."
                         (eq (nth 0 saved) (eprof-state-transforms state))
                         (eq (nth 1 saved) (eprof-state-inverted state)))
                (setq eprof--expanded (nth 2 saved)
-                     eprof--tree-target (nth 3 saved)))))))
+                     eprof--tree-target (nth 3 saved))))
+           ;; Show the node selected in the other views.
+           (when (and (eprof-state-selection state)
+                      (not (eprof-state-inverted state)))
+             (setq eprof--tree-target (eprof-state-selection state))))))
       (`table
        (unless (derived-mode-p 'eprof-table-mode)
          (eprof-table-mode)))
@@ -2001,6 +2015,42 @@ text, as `tabulated-list-mode''s does."
           (setq eprof--table-sort sort))
         (eprof--refresh)))))
 
+(defun eprof--select (state key)
+  "Select the call node with KEY in STATE's views.
+KEY is that of a node of the top-down call tree: the functions of the
+stacks through it, innermost first.  As in the Firefox Profiler, the
+call tree and flame graph share the selected call node: moving point
+to a node in one selects it, and the other shows it."
+  (setf (eprof-state-selection state) key))
+
+(defun eprof--selection-remap (state transform)
+  "Make STATE's selection follow TRANSFORM, about to be applied.
+It goes where its node goes, or if TRANSFORM drops it, to the nearest
+caller it keeps.  Remember it, for undoing TRANSFORM."
+  (let ((key (eprof-state-selection state))
+        (target nil))
+    (push (cons (length (eprof-state-transforms state)) key)
+          (eprof-state-selection-history state))
+    (while (and key (not target))
+      (setq target (eprof--tree-remap-key transform key nil)
+            key (cdr key)))
+    (eprof--select state target)))
+
+(defun eprof--selection-restore (state step)
+  "Restore STATE's selection from before transform STEP + 1."
+  (let ((entry nil))
+    (while (and (eprof-state-selection-history state)
+                (>= (car (car (eprof-state-selection-history state))) step))
+      (setq entry (pop (eprof-state-selection-history state))))
+    (when (and entry (= (car entry) step))
+      (eprof--select state (cdr entry)))))
+
+(defvar-local eprof--selection-point nil
+  "Where the current view last put point to show the selection, or
+where point was when it last selected.  Until point moves from there,
+the view does not select what is at point: that may be just the
+nearest caller of the selected node that it shows.")
+
 (defun eprof--pop-to (keep)
   "Go back to the step of the transforms where only KEEP were applied."
   (let* ((state (eprof--state))
@@ -2008,6 +2058,7 @@ text, as `tabulated-list-mode''s does."
     (when (< keep (length transforms))
       (setf (eprof-state-transforms state)
             (nthcdr (- (length transforms) keep) transforms))
+      (eprof--selection-restore state keep)
       (dolist (buffer (eprof--buffers state))
         (when (eq (buffer-local-value 'eprof--view buffer) 'tree)
           (with-current-buffer buffer
@@ -2136,6 +2187,7 @@ the root of the main call tree to the node at point, when there is one;
 
 (defun eprof--push-transform (transform)
   (let ((state (eprof--state)))
+    (eprof--selection-remap state transform)
     (push transform (eprof-state-transforms state))
     ;; Keep the call trees' point and expanded nodes where they went.
     (dolist (buffer (eprof--buffers state))
@@ -2716,9 +2768,16 @@ PREDICATE is called in the buffer of the view to find the value."
             ("O" "sort by next column" eprof-table-cycle-sort)]
            ["Graph"
             :if eprof--menu-flamegraph-p
-            ("RET" "zoom in" eprof-flamegraph-zoom)
-            ("u" "zoom out" eprof-flamegraph-zoom-out)
-            ("t" "reset zoom" eprof-flamegraph-zoom-reset)
+            ("RET" eprof-graph-return
+             :description
+             ,(lambda ()
+                (if (eprof--menu-view-p 'flamegraph)
+                    "focus on call node"
+                  "zoom in")))
+            ("u" "zoom out" eprof-flamegraph-zoom-out
+             :if-not ,(lambda () (eprof--menu-view-p 'flamegraph)))
+            ("t" "reset zoom" eprof-flamegraph-zoom-reset
+             :if-not ,(lambda () (eprof--menu-view-p 'flamegraph)))
             ("i" "flip" eprof-flame-graph-toggle-orientation
              :if ,(lambda () (eprof--menu-view-p 'flamegraph)))]
            ["Marker at point"
@@ -3059,7 +3118,19 @@ views, and stack up; \\[eprof-pop-transform] undoes the last one:
 \\{eprof-tree-mode-map}"
   (setq eprof--expanded (make-hash-table :test 'equal)
         eprof--positions (make-hash-table :test 'equal))
-  (add-hook 'post-command-hook #'eprof--tree-follow-point nil t))
+  (add-hook 'post-command-hook #'eprof--tree-follow-point nil t)
+  (add-hook 'post-command-hook #'eprof--tree-select-at-point nil t))
+
+(defun eprof--tree-select-at-point ()
+  "Select the node at point, if point moved since the tree showed the
+selection.  This is for `post-command-hook', in the top-down tree."
+  (when (and (eq eprof--view 'tree)
+             (not (eprof-state-inverted (eprof--state)))
+             (not (eql (point) eprof--selection-point)))
+    (setq eprof--selection-point (point))
+    (let ((key (eprof--tree-key-at-point)))
+      (when key
+        (eprof--select (eprof--state) key)))))
 
 (defun eprof--tree-node-at-point ()
   (get-text-property (point) 'eprof-node))
@@ -3086,6 +3157,9 @@ views, and stack up; \\[eprof-pop-transform] undoes the last one:
   ;; `eprof--tree-follow-point' shifts the new tree if needed.
   (setq eprof--root (eprof--tree-build)
         eprof--tree-shift 0)
+  ;; Show the target, expanding its callers.
+  (cl-loop for caller on (cdr eprof--tree-target)
+           do (puthash caller t eprof--expanded))
   (let* ((matches (eprof--tree-reveal-matches))
          (heaviest (unless (eprof--tree-any-expanded-p)
                      (eprof--tree-expand-heaviest)))
@@ -3100,6 +3174,7 @@ views, and stack up; \\[eprof-pop-transform] undoes the last one:
       (when pos
         (goto-char pos)
         (eprof--tree-goto-name))
+      (setq eprof--selection-point (point))
       (let ((windows (get-buffer-window-list nil nil t)))
         (when windows
           (eprof--tree-follow-point (car windows)))
@@ -3501,6 +3576,9 @@ nearest of its callers still shown."
     (setf (eprof-state-inverted state)
           (not (eprof-state-inverted state)))
     (clrhash eprof--expanded)
+    ;; The top-down tree shows the selected node.
+    (unless (eprof-state-inverted state)
+      (setq eprof--tree-target (eprof-state-selection state)))
     (eprof--tree-refresh)))
 
 (defun eprof-next-match ()
@@ -3544,6 +3622,8 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     (set-keymap-parent map eprof-view-common-map)
     ;; `eprof-flamegraph-mode' has `r' for this, which is a transform
     ;; here.
+    (define-key map (kbd "RET") 'eprof-graph-return)
+    (define-key map [mouse-1] 'eprof-graph-click)
     (define-key map "[" 'eprof-flamegraph-back)
     (define-key map "]" 'eprof-flamegraph-forward)
     (define-key map "^" 'eprof-flamegraph-zoom-out)
@@ -3555,19 +3635,29 @@ charts, overriding some of `eprof-flamegraph-mode''s.")
 
 (define-minor-mode eprof-graph-mode
   "Minor mode for the flame graphs and stack charts of the profile views.
-The keys of the other views apply, transforms included.  To zoom,
-\\`RET' or \\`mouse-1' zooms into a frame, \\`u' or \\`^' zooms out, \\`t' resets
-the zoom, and \\`[' (or \\`l') and \\`]' go back and forward through
-zooms.  \\`n' and \\`p' move between frames.
+The keys of the other views apply, transforms included.
+
+In the flame graph, the frame at point is selected, and the call tree
+shows it too: click a frame, or move to it.  \\`RET' focuses on it, a
+transform that \\[eprof-pop-transform] undoes.
+
+In the stack chart, \\`RET' or \\`mouse-1' zooms into a frame, \\`u' or
+\\`^' zooms out, \\`t' resets the zoom, and \\`[' (or \\`l') and \\`]' go
+back and forward through zooms.  \\`n' and \\`p' move between frames.
 
 \\{eprof-graph-mode-map}"
   :lighter " eprof"
   :keymap eprof-graph-mode-map
   (if eprof-graph-mode
-      (add-hook 'eprof-flamegraph-draw-hook #'eprof--chart-draw-markers
-                nil t)
-    (remove-hook 'eprof-flamegraph-draw-hook #'eprof--chart-draw-markers
-                 t))
+      (progn
+        (add-hook 'eprof-flamegraph-draw-hook #'eprof--chart-draw-markers
+                  nil t)
+        (add-hook 'eprof-flamegraph-draw-hook #'eprof--graph-mark-selection
+                  nil t)
+        (add-hook 'post-command-hook #'eprof--graph-select-at-point nil t))
+    (remove-hook 'eprof-flamegraph-draw-hook #'eprof--chart-draw-markers t)
+    (remove-hook 'eprof-flamegraph-draw-hook #'eprof--graph-mark-selection t)
+    (remove-hook 'post-command-hook #'eprof--graph-select-at-point t))
   (dolist (hook '(window-size-change-functions window-buffer-change-functions))
     (if eprof-graph-mode
         (add-hook hook #'eprof--graph-resized nil t)
@@ -3576,6 +3666,23 @@ zooms.  \\`n' and \\`p' move between frames.
 (defvar eprof-flamegraph--frame-positions)
 (defvar eprof--chart-layout)
 (defvar eprof--spot-nodes)
+
+(defun eprof-graph-return ()
+  "In the flame graph, focus on the call node at point.
+In the stack chart, and the graphs of callers and callees, zoom into
+the frame at point."
+  (interactive)
+  (if (eq eprof--view 'flamegraph)
+      (call-interactively #'eprof-focus-subtree)
+    (call-interactively #'eprof-flamegraph-zoom)))
+
+(defun eprof-graph-click (event)
+  "In the flame graph, select the frame clicked, moving point to it.
+In the stack chart, and the graphs of callers and callees, zoom into it."
+  (interactive "e")
+  (if (eq eprof--view 'flamegraph)
+      (mouse-set-point event)
+    (eprof-flamegraph-zoom event)))
 (declare-function eprof-flamegraph--draw "eprof-flamegraph"
                   (&optional point))
 
@@ -3610,6 +3717,7 @@ Keep its zoom, point, scrolling and highlighted frames."
                                     (eprof-flamegraph-node-at-point))))
               node (profiler-calltree-parent node)))
       (when pos (goto-char pos)))
+    (setq eprof--selection-point (point))
     (cl-loop for (window . line) in starts
              do (set-window-point window (point))
                 (set-window-start window
@@ -3802,8 +3910,18 @@ frames that do not match the search, if any, are grey."
     (eprof--chart-draw-markers)
     (when (memq view '(flamegraph stack-chart))
       (eprof--graph-show-node (eprof--graph-spot-nodes state) t))
-    (dolist (window (get-buffer-window-list nil nil t))
-      (eprof-flamegraph--align-bottom window))))
+    (let ((selected (and (eq view 'flamegraph)
+                         (eprof--graph-mark-selection))))
+      (when selected
+        (goto-char selected))
+      (setq eprof--selection-point (point))
+      (dolist (window (get-buffer-window-list nil nil t))
+        (set-window-point window (point))
+        (eprof-flamegraph--align-bottom window)
+        ;; Rather the selection than the root row in view.
+        (unless (pos-visible-in-window-p (point) window)
+          (with-selected-window window
+            (recenter)))))))
 
 (defun eprof-flame-graph-toggle-orientation ()
   "Draw the flame graph top-down or bottom-up.
@@ -5382,6 +5500,77 @@ Return nil if the chart doesn't show that sample."
       (setq node (profiler-calltree-parent node)))
     nodes))
 
+(defun eprof--calltree-key (node)
+  "Return the key of NODE, a node of a flame graph, as in the call tree.
+That is its function and those of its callers, innermost first.  Return
+nil if one is a garbage collection, which the call tree does not show."
+  (let ((key '()) (ok t))
+    (while (and ok node (profiler-calltree-entry node))
+      (let ((f (eprof--calltree-function node)))
+        (if f (push f key) (setq ok nil)))
+      (setq node (profiler-calltree-parent node)))
+    (and ok (nreverse key))))
+
+(defvar-local eprof--selection-overlay nil
+  "The overlay on the flame graph's selected frame, if any.")
+
+(defun eprof--graph-frame-position (node)
+  "Return the position of NODE's frame in the flame graph, or nil if
+it is too narrow to be drawn."
+  (cl-find-if (lambda (pos)
+                (let ((frame (get-text-property pos 'eprof-flamegraph-frame)))
+                  (and frame (eq (eprof-flamegraph-frame-node frame) node))))
+              eprof-flamegraph--frame-positions))
+
+(defun eprof--graph-mark-selection ()
+  "Mark the selected frame in the flame graph, and return its position.
+If its frame is not drawn, mark its nearest caller that is.  Return nil
+if there is no selection, or it is not in the graph."
+  (when eprof--selection-overlay
+    (delete-overlay eprof--selection-overlay)
+    (setq eprof--selection-overlay nil))
+  (let ((key (and (eq eprof--view 'flamegraph)
+                  (eprof-state-selection (eprof--state)))))
+    (when key
+      (let ((pos (cl-loop for node in (reverse (eprof--graph-stack-nodes
+                                                (vconcat (reverse key))))
+                          thereis (eprof--graph-frame-position node))))
+        (when pos
+          (let ((frame (get-text-property pos 'eprof-flamegraph-frame))
+                (start pos)
+                (end (next-single-property-change
+                      pos 'eprof-flamegraph-frame nil (point-max))))
+            ;; Its border and padding before the label.
+            (while (and (> start (point-min))
+                        (eq (get-text-property (1- start)
+                                               'eprof-flamegraph-frame)
+                            frame))
+              (setq start (1- start)))
+            (setq eprof--selection-overlay (make-overlay start end))
+            (overlay-put eprof--selection-overlay 'face 'eprof-selection-face)
+            (overlay-put eprof--selection-overlay 'priority 10)
+            pos))))))
+
+(defun eprof--graph-select-at-point ()
+  "Select the frame at point, if point moved since the flame graph
+showed the selection.  This is for `post-command-hook'."
+  (when (and (eq eprof--view 'flamegraph)
+             (not (eql (point) eprof--selection-point)))
+    (setq eprof--selection-point (point))
+    ;; Point may be on a gap, about to move to the frame beside it.
+    (let* ((pos (if (get-text-property (point) 'eprof-flamegraph-frame)
+                    (point)
+                  (and (bound-and-true-p cursor-intangible-mode)
+                       (ignore-errors
+                         (cursor-sensor-tangible-pos (point)
+                                                     (selected-window))))))
+           (frame (and pos (get-text-property pos 'eprof-flamegraph-frame)))
+           (key (and frame (eprof--calltree-key
+                            (eprof-flamegraph-frame-node frame)))))
+      (when key
+        (eprof--select (eprof--state) key)
+        (eprof--graph-mark-selection)))))
+
 (defvar-local eprof--spot-nodes nil
   "The nodes that were running at the timeline's point, if any.")
 
@@ -6518,7 +6707,8 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      ["Callers and callees" eprof-table-select]
      ["Sort by next column" eprof-table-cycle-sort])
     ("Flame graph"
-     :visible (bound-and-true-p eprof-graph-mode)
+     :visible (and (bound-and-true-p eprof-graph-mode)
+                   (not (eq eprof--view 'flamegraph)))
      ["Zoom into frame" eprof-flamegraph-zoom]
      ["Zoom out" eprof-flamegraph-zoom-out]
      ["Reset zoom" eprof-flamegraph-zoom-reset]
