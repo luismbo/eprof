@@ -590,7 +590,7 @@ and map their frames back to the profile's functions."
                 (should (eq (key-binding "r") 'eprof-collapse-recursion))
                 (should (eq (key-binding "v") 'eprof-view-source))
                 (should (eq (key-binding "=") 'eprof-describe-function))
-                (should (eq (key-binding "]") 'eprof-flamegraph-forward)))
+                (should (eq (key-binding "]") 'undefined)))
             (kill-buffer buffer)))))))
 
 (ert-deftest eprof-tree-view ()
@@ -863,13 +863,10 @@ follows transforms."
               (should (equal (eprof--calltree-key
                               (eprof-flamegraph-node-at-point))
                              '(2 1 0)))
-              (should (overlay-buffer eprof--selection-overlay))
+              (should (= (length eprof--selection-overlays) 1))
               (should (eq (key-binding (kbd "RET")) 'eprof-graph-return))
               ;; Moving to main → a → c selects it.
-              (goto-char (cl-loop for node in (eprof--graph-stack-nodes
-                                               [0 1 3])
-                                  finally return
-                                  (eprof--graph-frame-position node)))
+              (goto-char (car (eprof--graph-selected-positions '(3 1 0))))
               (eprof--graph-select-at-point)
               (should (equal (eprof-state-selection state) '(3 1 0))))
             ;; The tree goes there, and moving in it selects too.
@@ -884,7 +881,44 @@ follows transforms."
               (should (equal (eprof--tree-key-at-point) '(1)))
               (eprof-pop-transform)
               (should (equal (eprof-state-selection state) '(1 0)))
+              (should (equal (eprof--tree-key-at-point) '(1 0)))
+              (eprof-pop-transform)
+              (should (equal (eprof-state-selection state) '(1 0)))
               (should (equal (eprof--tree-key-at-point) '(1 0)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-chart-selection ()
+  "The stack chart marks every call of the selected call node."
+  (let ((state (eprof-tests--chart-state
+                :cpu '(10000 20000 30000 120000 130000 140000 150000)
+                '(10000 20000 30000 40000 50000 60000 70000)))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            ;; m → a ran three times.
+            (eprof--select state '(1 0))
+            (with-current-buffer (eprof--show 'stack-chart state)
+              (should (= (length eprof--selection-overlays) 3))
+              (should (equal (eprof--calltree-key
+                              (eprof-flamegraph-node-at-point))
+                             '(1 0)))
+              (should (eq (key-binding (kbd "RET")) 'eprof-graph-return))
+              (should (eq (key-binding "u") 'undefined))
+              ;; Moving to m → a → b selects it.
+              (goto-char (car (eprof--graph-selected-positions '(2 1 0))))
+              (eprof--graph-select-at-point)
+              (should (equal (eprof-state-selection state) '(2 1 0)))
+              (should (= (length eprof--selection-overlays) 1))
+              ;; RET focuses on it, and DEL undoes that.
+              (eprof-graph-return)
+              (should (equal (eprof-state-selection state) '(2)))
+              (should (equal (eprof--calltree-key
+                              (eprof-flamegraph-node-at-point))
+                             '(2)))
+              (eprof-pop-transform)
+              (should (equal (eprof-state-selection state) '(2 1 0)))))
         (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-flame-graph-orientation ()

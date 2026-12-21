@@ -327,11 +327,13 @@ or last zoom; with a prefix argument, all of them.
 Go back to a step of the transforms, chosen in the minibuffer.
 @end table
 
-As in the Firefox Profiler, the call tree and the flame graph share a
-selected call node: the node at point in the tree, and the frame at
-point in the graph, drawn white on black.  Moving point to a node, or
-clicking a frame, selects it, and switching to the other view shows it,
-expanding the tree as needed.  The inverted tree keeps its own point.
+As in the Firefox Profiler, the call tree, the flame graph and the
+stack chart share a selected call node: the node at point in the tree,
+and the frame at point in the graphs, drawn white on black.  Moving
+point to a node, or clicking a frame, selects it, and switching to
+another of these views shows it, expanding the tree as needed.  The
+stack chart marks every call of the selected node.  The inverted tree
+keeps its own point.
 
 The selection and the call tree's expanded nodes follow a transform:
 after focusing on a function, the selection is the call node it was on,
@@ -339,14 +341,17 @@ under the new root; when a transform removes that node, the selection
 goes to its nearest caller left.  Undoing a transform puts them back
 where they were.
 
-In the flame graph, @kbd{RET} focuses on the frame at point, like
-@kbd{F}; @kbd{DEL} undoes it.  In stack charts, @kbd{RET} or
+In the flame graph and stack chart, @kbd{RET} focuses on the frame at
+point, like @kbd{F}, and @kbd{DEL} undoes it: rather than zoom, they
+use transforms, as the Firefox Profiler does.  To see a shorter time in
+the stack chart, select it in the timeline.  @kbd{n} and @kbd{p} move
+between frames, and @kbd{i} draws the flame graph bottom-up (outermost
+frame at the bottom, as classic flame graphs do) or top-down (as the
+Firefox Profiler does).  They are redrawn when their window changes
+width.  The graphs of callers and callees zoom instead: @kbd{RET} or
 @kbd{mouse-1} zooms into a frame, @kbd{u} or @kbd{^} zooms out,
 @kbd{t} resets the zoom, and @kbd{[} (or @kbd{l}) and @kbd{]} go back
-and forward through zooms.  In both, @kbd{n} and @kbd{p} move between
-frames, and @kbd{i} draws the flame graph bottom-up (outermost frame at
-the bottom, as classic flame graphs do) or top-down (as the Firefox
-Profiler does).  They are redrawn when their window changes width.
+and forward through zooms.
 
 In the call tree, @kbd{TAB} or @kbd{RET} expands or collapses a node,
 @kbd{*} expands its whole subtree, @kbd{S-TAB} cycles the whole tree
