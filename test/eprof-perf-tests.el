@@ -170,6 +170,20 @@ a 1 [0] 5.2: 1 cycles:
         (delete-file file)
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-perf-processes ()
+  "With their ids, threads are of processes, whose main thread has theirs."
+  (let* ((profile (eprof-perf-tests--read eprof-perf-tests--output))
+         (threads (eprof-profile-threads profile)))
+    (should (equal (cl-loop for i below (length threads)
+                            collect (cons (aref threads i)
+                                          (aref (eprof-profile-thread-info
+                                                 profile)
+                                                i)))
+                   '(("app one 100" :pid 100 :process "app one" :tid 100
+                      :main t)
+                     ("worker 101" :pid 100 :process "app one" :tid 101)
+                     ("swapper, CPU 3"))))))
+
 (provide 'eprof-perf-tests)
 
 ;;; eprof-perf-tests.el ends here

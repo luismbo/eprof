@@ -336,6 +336,20 @@ profile: GCs then stopped every thread."
 
 ;;; Profiles
 
+(defun eprof-firefox--thread-info (thread)
+  "Return what is known of THREAD, as `eprof-parse-profile' takes it."
+  (cl-flet ((known (key)
+              (let ((value (alist-get key thread)))
+                (and (not (memq value '(nil :null :false)))
+                     (not (equal value ""))
+                     value))))
+    (let ((name (known 'name)))
+      (append (and (known 'pid) (list :pid (format "%s" (known 'pid))))
+              (and (known 'processName) (list :process (known 'processName)))
+              (and (known 'tid) (list :tid (known 'tid)))
+              (and (eq (known 'isMainThread) t) (list :main t))
+              (and name (list :name name))))))
+
 (defun eprof-firefox--thread-names (threads)
   "Return a list of names for THREADS, all different.
 They have the name of the process if there are many."
@@ -508,6 +522,7 @@ between the samples of each thread, if they are known."
             :profiling-end (and timed end (round (* 1000 (- end base))))
             :group-label (if kinds "group" "resource")
             :threads (eprof-firefox--thread-names threads)
+            :thread-info (mapcar #'eprof-firefox--thread-info threads)
             :functions (reverse (eprof-firefox--builder-functions builder))
             :locations (and (cl-some #'identity locations) (reverse locations))
             :stacks (reverse (eprof-firefox--builder-stacks builder))

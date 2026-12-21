@@ -44,15 +44,17 @@
 
 (defconst eprof-perf--sample-regexp
   (concat "^[ \t]*\\([^ \t\n#].*?\\)[ \t]+"         ; 1: command
-          "\\(?:-?[0-9]+/\\)?\\(-?[0-9]+\\)[ \t]+"  ; 2: thread
+          ;; The groups after this one need their numbers.
+          "\\(?:\\(?8:-?[0-9]+\\)/\\)?"             ; 8: process
+          "\\(?2:-?[0-9]+\\)[ \t]+"                  ; 2: thread
           "\\(?:"
-          "\\[\\([0-9]+\\)\\]\\(?:[ \t]+[^ \t\n]+\\)??" ; 3: CPU, flags
-          "\\(?:[ \t]+\\([0-9]+\\.[0-9]+\\):\\)?"   ; 4: time
-          "\\|\\([0-9]+\\.[0-9]+\\):"               ; 5: time, if no CPU
+          "\\[\\(?3:[0-9]+\\)\\]\\(?:[ \t]+[^ \t\n]+\\)??" ; 3: CPU, flags
+          "\\(?:[ \t]+\\(?4:[0-9]+\\.[0-9]+\\):\\)?" ; 4: time
+          "\\|\\(?5:[0-9]+\\.[0-9]+\\):"             ; 5: time, if no CPU
           "\\)[ \t]+"
           "\\(?:[0-9]+[ \t]+\\)?"                   ; period
-          "\\([^ \t\n]*[a-zA-Z][^ \t\n]*\\):"       ; 6: event
-          "\\(?:[ \t]+\\(.*\\)\\)?$")               ; 7: the rest
+          "\\(?6:[^ \t\n]*[a-zA-Z][^ \t\n]*\\):"     ; 6: event
+          "\\(?:[ \t]+\\(?7:.*\\)\\)?$")             ; 7: the rest
   "Matches the first line of a sample.")
 
 (defconst eprof-perf--frame-regexp
@@ -108,9 +110,10 @@ GROUP is `inlined' for an inlined function."
 
 (defun eprof-perf--read-samples ()
   "Return the samples in the current buffer, the output of `perf script'.
-They are in order, each (EVENT TIME THREAD COMMAND FRAMES): TIME is in
-microseconds, or nil, and THREAD a thread id, or for the idle threads, a
-string.  FRAMES are (NAME GROUP KIND PLACE), outermost first, the same
+They are in order, each (EVENT TIME THREAD COMMAND PID FRAMES): TIME is
+in microseconds, or nil, THREAD a thread id, or for the idle threads, a
+string, and PID the id of its process, if known: `perf script -F +pid'
+tells it.  FRAMES are (NAME GROUP KIND PLACE), outermost first, the same
 object for the same line of text.  PLACE is nil, or (FILE . LINE)."
   (let ((cache (make-hash-table :test 'equal))
         (events (make-hash-table :test 'equal))
@@ -146,7 +149,9 @@ object for the same line of text.  PLACE is nil, or (FILE . LINE)."
                 (cpu (match-string-no-properties 3))
                 (time (or (match-string 4) (match-string 5)))
                 (event (match-string-no-properties 6))
-                (rest (match-string-no-properties 7)))
+                (rest (match-string-no-properties 7))
+                (pid (and (match-string 8)
+                          (string-to-number (match-string 8)))))
             (setq sample
                   (list (or (gethash event events)
                             (puthash event (eprof-perf--event-name event)
@@ -156,7 +161,8 @@ object for the same line of text.  PLACE is nil, or (FILE . LINE)."
                         (if (and (eql thread 0) cpu)
                             (format "CPU %d" (string-to-number cpu))
                           thread)
-                        command))
+                        command
+                        pid))
             ;; Without -g, the function is on the same line.
             (when (and rest
                        (string-match (concat "\\`" eprof-perf--frame-regexp)
@@ -218,7 +224,9 @@ quartile, as a thread that waits has no samples."
   "Return SAMPLES of EVENT as a plist for eprof.
 SAMPLES are as from `eprof-perf--read-samples'.  Source files may be
 relative to DIRECTORY."
-  (let ((threads (make-hash-table :test 'equal)) ; thread -> (INDEX . NAME)
+  (let ((threads (make-hash-table :test 'equal)) ; thread -> (INDEX NAME PID)
+        (commands (make-hash-table)) ; thread id -> its last command
+        (pids (make-hash-table)) ; the ids of the processes
         (frame-ids (make-hash-table :test 'eq))
         (function-ids (make-hash-table :test 'equal)) ; (NAME . GROUP) -> id
         (names (make-hash-table :test 'equal))
@@ -262,18 +270,23 @@ relative to DIRECTORY."
                  (progn
                    (push (list f prefix) stacks)
                    (puthash key (hash-table-count stack-ids) stack-ids))))))
-      (pcase-dolist (`(,sample-event ,time ,thread ,command ,frames) samples)
+      (pcase-dolist (`(,sample-event ,time ,thread ,command ,pid ,frames)
+                     samples)
         (when (equal sample-event event)
           (let ((entry (or (gethash thread threads)
                            (puthash thread
-                                    (cons (hash-table-count threads) nil)
+                                    (list (hash-table-count threads) nil nil)
                                     threads)))
                 (stack nil)
                 (group nil))
             ;; The last name is best: it was another until it called exec.
-            (setcdr entry (if (stringp thread)
-                              (format "%s, %s" command thread)
-                            (format "%s %d" command thread)))
+            (setf (nth 1 entry) (if (stringp thread)
+                                    (format "%s, %s" command thread)
+                                  (format "%s %d" command thread)))
+            (puthash thread command commands)
+            (when (and pid (> pid 0))
+              (setf (nth 2 entry) pid)
+              (puthash pid t pids))
             (dolist (frame (or frames '(("[no stack]" nil :unknown nil))))
               (unless (eq (nth 1 frame) 'inlined) (setq group (nth 1 frame)))
               (setq stack (stack-id stack (frame-id frame group))))
@@ -298,9 +311,27 @@ relative to DIRECTORY."
             :threads (let ((names (make-vector (hash-table-count threads)
                                                nil)))
                        (maphash (lambda (_ entry)
-                                  (aset names (car entry) (cdr entry)))
+                                  (aset names (car entry) (nth 1 entry)))
                                 threads)
                        (append names nil))
+            ;; As in the Firefox Profiler, a process's main thread is the
+            ;; one with its id, and its command names the process.
+            :thread-info
+            (let ((infos (make-vector (hash-table-count threads) nil)))
+              (maphash
+               (lambda (thread entry)
+                 (let* ((main (and (integerp thread) (gethash thread pids)))
+                        (pid (or (nth 2 entry) (and main thread))))
+                   (aset infos (car entry)
+                         (append
+                          (and pid (list :pid pid))
+                          (and pid (gethash pid commands)
+                               (list :process (gethash pid commands)))
+                          (and (integerp thread) (> thread 0)
+                               (list :tid thread))
+                          (and main (list :main t))))))
+               threads)
+              (append infos nil))
             :functions (nreverse functions)
             :stacks (nreverse stacks)
             :samples (mapcar (lambda (key)

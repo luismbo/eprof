@@ -393,9 +393,11 @@ before, so even a range between two samples shows what was running.
 for these too, and tells the average CPU usage in the selection.
 Clicking a thread's name, or @kbd{SPC}, shows only its samples;
 @samp{[all threads]} in the header line, or @kbd{SPC} again, shows those
-of every thread.  The stack chart shows a single thread, the busiest one if
-none was selected, and the timeline then marks that one.  @kbd{?} in the
-timeline shows a menu of its commands.
+of every thread, as selecting all of them does in the Firefox Profiler.
+The mouse on a thread's name shows its whole name, and its process and
+id, if the profile has them.  The stack chart shows a single thread, the
+busiest one if none was selected, and the timeline then marks that one.
+@kbd{?} in the timeline shows a menu of its commands.
 
 Samples do not tell when something began, and there are none during
 garbage collection.  For that there are @dfn{markers}, which some
@@ -514,7 +516,9 @@ the whole profile in the Firefox Profiler's format, or if it ends in
 The files that the Firefox Profiler saves, which end in @file{.json} or
 @file{.json.gz}, have the profiles of Firefox, and those of samply and
 other programs that write its format.  All of the threads with samples or
-markers are shown.  Markers are described as the Firefox Profiler does,
+markers are shown.  eprof keeps which process each one is of, and which
+are main threads, so that a profile it saves in that format again has
+its threads under the same processes.  Markers are described as the Firefox Profiler does,
 but garbage collections in Firefox are markers like others, as they don't
 stop every thread.  In profiles with JavaScript, the other functions are
 shown as foreign.  Allocations, counters and screenshots are not shown.
@@ -533,7 +537,9 @@ Node.js writes a CPU profile, a @file{.cpuprofile} file, when run with
 allocated, with @option{--heap-prof}.  Chrome's developer tools save what
 their Performance panel recorded as a trace, in the Trace Event Format.
 eprof shows the threads of a trace that have a CPU profile, with their
-other events as markers.  If there is none, as in those of
+other events as markers.  As in the Firefox Profiler, the main thread of
+a process is the one whose name begins with @samp{Cr} and ends with
+@samp{Main}, as @samp{CrRendererMain} does, or whose id is the process's.  If there is none, as in those of
 @command{clang -ftime-trace}, it shows how long events lasted as if they
 were function calls.
 
@@ -572,7 +578,9 @@ are not shown together: if there are many, eprof asks which.  Every sample
 counts as one, whatever its period.  Functions are grouped by library, for
 @kbd{C}, with those of the kernel together.  If the output has source
 lines, from @command{perf script -F +srcline}, @kbd{v} shows the first
-line seen of a function.
+line seen of a function.  With @command{perf script -F +pid}, it also
+tells the process of each thread, and a process's main thread is the one
+with its id.
 
 @cindex folded stacks
 Folded stacks, or collapsed stacks, are the text format that
@@ -724,7 +732,24 @@ nil nil 120)}.
 
 @item :markers
 What happened in the thread, as described below.
+@item :pid
+@itemx :process
+The id and name of the thread's process.  Ids are numbers or strings.
+@item :tid
+The thread's id.
+@item :main
+@code{t} if the thread is the main one of its process.
+@item :own-name
+The thread's own name, if @code{:name} has more, such as the name of its
+process to tell it apart from those of others.
 @end table
+
+The last five are optional.  The Firefox Profiler, unlike eprof, shows
+threads by process, as a track for each process with its other threads
+under it.  That track is the process's main thread: selecting it shows
+the samples of that thread only.  The threads of a process without a
+main thread in the profile, and those that don't say their process, are
+under a track that can't be selected.
 @end table
 
 @section Markers

@@ -157,6 +157,20 @@ order they were taken."
                (cl-stable-sort samples #'< :key #'cadr)
              samples)))
 
+(defun eprof-file--thread-info (thread)
+  "Return what THREAD, as in a file, says of itself, for `eprof-parse-profile'.
+That is its process, ids and whether it is the main one."
+  (cl-flet ((id (value) (and (or (natnump value) (stringp value)) value)))
+    (let ((pid (id (plist-get thread :pid)))
+          (tid (id (plist-get thread :tid)))
+          (process (plist-get thread :process))
+          (own (plist-get thread :own-name)))
+      (append (and pid (list :pid pid))
+              (and (stringp process) (list :process process))
+              (and tid (list :tid tid))
+              (and (plist-get thread :main) (list :main t))
+              (and (stringp own) (list :name own))))))
+
 (defun eprof-file--markers (markers thread name)
   "Return MARKERS, as in a file, for `eprof-parse-profile'.
 THREAD is the id of the thread they are of, and NAME its name, or both
@@ -235,6 +249,7 @@ are nil."
       :profiling-end (eprof-file--microseconds
                       (plist-get data :profiling-end))
       :threads names
+      :thread-info (mapcar #'eprof-file--thread-info threads)
       :functions (eprof-file--functions functions (or (nth 2 language) :code))
       :locations (eprof-file--locations functions directory)
       :stacks (mapcar (lambda (stack) (list (nth 0 stack) (nth 1 stack)))
@@ -398,6 +413,19 @@ If THREAD is nil, return those of no thread."
                           collect group))))
     (and groups (cons label groups))))
 
+(defun eprof-file--thread-plist (profile thread name)
+  "Return what is known of THREAD of PROFILE, named NAME, as in a file.
+That is all but its name and samples."
+  (cl-flet ((info (key) (eprof--thread-info profile thread key)))
+    (let ((own (info :name)))
+      (append (and (info :pid) (list :pid (info :pid)))
+              (and (info :process)
+                   (list :process (substring-no-properties (info :process))))
+              (and (info :tid) (list :tid (info :tid)))
+              (and (info :main) (list :main t))
+              (and own (not (equal own name))
+                   (list :own-name (substring-no-properties own)))))))
+
 (defun eprof-file-insert (state)
   "Insert STATE's profile as an .eprof file, after a summary of it.
 It is the whole profile, whatever the views show."
@@ -461,6 +489,9 @@ It is the whole profile, whatever the views show."
      do
      (insert (if first "" "\n  ")
              (format "(:name %S" (substring-no-properties name)))
+     (cl-loop for (key value) on (eprof-file--thread-plist profile thread name)
+              by #'cddr
+              do (insert (format " %S %S" key value)))
      (setq first nil)
      (when samples
        (insert "\n  ")

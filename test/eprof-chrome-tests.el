@@ -87,7 +87,9 @@
   (let* ((chunks
           (list
            "\"tid\": 7, \"ph\": \"M\", \"name\": \"thread_name\",
-            \"args\": {\"name\": \"Main\"}"
+            \"args\": {\"name\": \"CrRendererMain\"}"
+           "\"tid\": 7, \"ph\": \"M\", \"name\": \"process_name\",
+            \"args\": {\"name\": \"Renderer\"}"
            "\"tid\": 7, \"ph\": \"P\", \"name\": \"Profile\", \"id\": \"0x1\",
             \"ts\": 5000, \"args\": {\"data\": {\"startTime\": 5000}}"
            (format "\"tid\": 9, \"ph\": \"P\", \"name\": \"ProfileChunk\",
@@ -111,7 +113,12 @@
            "\"tid\": 7, \"ph\": \"I\", \"name\": \"Mark\", \"ts\": 6000"))
          (profile (eprof-chrome-tests--read
                    (apply #'eprof-chrome-tests--trace chunks))))
-    (should (equal (append (eprof-profile-threads profile) nil) '("Main")))
+    (should (equal (append (eprof-profile-threads profile) nil)
+                   '("CrRendererMain")))
+    ;; It is the main thread by its name.
+    (should (equal (eprof-profile-thread-info profile)
+                   [(:pid "1" :process "Renderer" :tid 7 :main t
+                          :name "CrRendererMain")]))
     (should (equal (eprof-chrome-tests--leaves profile)
                    '(("(anonymous)" 0 1) ("(anonymous);late" 0 2))))
     (should (equal (mapcar (lambda (marker) (append marker nil))
@@ -139,6 +146,9 @@
                 "\"tid\": 3, \"ph\": \"i\", \"name\": \"alone\", \"ts\": 1"))
          (profile (eprof-chrome-tests--read text)))
     (should (= (eprof-profile-interval profile) 1e-06))
+    ;; The main thread has the id of its process.
+    (should (equal (eprof-profile-thread-info profile)
+                   [(:pid "1" :tid 1 :main t) (:pid "1" :tid 2)]))
     (should (equal (eprof-chrome-tests--leaves profile)
                    '(("open" 1 1000) ("outer" 0 1500) ("outer;inner" 0 3000)
                      ("outer;late" 0 500))))
@@ -164,6 +174,8 @@
     (should (equal (eprof-chrome-tests--leaves profile)
                    '(("[root]" 0 1) ("[root];f" 0 1))))
     (should (equal (append (eprof-profile-wall-times profile) nil) '(0 200)))
+    (should (equal (eprof-profile-thread-info profile)
+                   [(:pid "1" :tid 2 :name "js")]))
     (should (cl-find '(:file "/x/a.js" :line 3) (eprof-profile-locations profile)
                      :test #'equal))))
 

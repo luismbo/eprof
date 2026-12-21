@@ -281,6 +281,24 @@ function names, outermost first."
   (let ((json-null nil) (json-false nil) (json-array-type 'vector))
     (json-read-from-string (decode-coding-string json 'utf-8))))
 
+(ert-deftest eprof-firefox-processes-known ()
+  "When threads say their processes, the Firefox Profiler is told them.
+Then the main thread is the one that says so, whatever its name."
+  (skip-unless (featurep 'let-alist))
+  (let ((profile (eprof-tests--profile)))
+    (setf (eprof-profile-product profile) "SBCL"
+          (eprof-profile-thread-info profile)
+          [nil (:pid 7 :process "lisp" :tid 70 :main t)])
+    (should (equal (mapcar (lambda (thread)
+                             (let-alist thread
+                               (list .name .processName .pid .tid
+                                     .isMainThread)))
+                           (alist-get 'threads
+                                      (eprof--firefox-profile
+                                       (eprof--make-state profile nil))))
+                   '(("main thread" "SBCL" "1" 1 :false)
+                     ("worker" "lisp" "7" 70 t))))))
+
 (ert-deftest eprof-firefox-profile ()
   "The Firefox Profiler's format has every sample, in order, with its time."
   (skip-unless (featurep 'let-alist))

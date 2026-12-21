@@ -23,6 +23,7 @@
                {\"key\": \"size\", \"format\": \"bytes\"}]}]},
  \"threads\": [
   {\"name\": \"main\", \"processName\": \"app\", \"pid\": 10, \"tid\": 10,
+   \"isMainThread\": true,
    \"stringArray\": [\"start\", \"work\", \"work2\", \"libapp.so\", \"https://x.org\",
                      \"/src/app.c\", \"https://x.org/a.js\", \"Load\", \"Paint\"],
    \"samples\": {\"length\": 4, \"stack\": [1, 2, null, 2],
@@ -72,6 +73,7 @@
   \"resourceTable\": {\"length\": 2, \"name\": [3, 4], \"type\": [1, 3]}},
  \"threads\": [
   {\"name\": \"main\", \"processName\": \"app\", \"pid\": \"10\", \"tid\": 10,
+   \"isMainThread\": true,
    \"samples\": {\"length\": 4, \"stack\": [1, 2, null, 2],
      \"timeDeltas\": [500, 1, 1, 1], \"weight\": null, \"weightType\": \"samples\"},
    \"markers\": {\"length\": 5, \"name\": [7, 8, 8, 7, 8],
@@ -271,6 +273,27 @@
                              '((:user 0 "phase" 20000 60000))))))
         (delete-file file)
         (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-firefox-processes ()
+  "Threads keep their processes, and so does a profile exported again."
+  (skip-unless (featurep 'let-alist))
+  (let ((old (eprof-firefox-tests--read eprof-firefox-tests--old))
+        (new (eprof-firefox-tests--read eprof-firefox-tests--new)))
+    (should (equal (eprof-profile-thread-info old)
+                   (eprof-profile-thread-info new)))
+    (should (equal (eprof-profile-thread-info new)
+                   [(:pid "10" :process "app" :tid 10 :main t :name "main")
+                    (:pid "11" :process "child" :tid 12 :name "other")]))
+    (let ((threads (alist-get 'threads
+                              (eprof--firefox-profile
+                               (eprof--make-state new nil)))))
+      (should (equal (mapcar (lambda (thread)
+                               (let-alist thread
+                                 (list .name .processName .pid .tid
+                                       .isMainThread)))
+                             threads)
+                     '(("main" "app" "10" 10 t)
+                       ("other" "child" "11" 12 :false)))))))
 
 (provide 'eprof-firefox-tests)
 

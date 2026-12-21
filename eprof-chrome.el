@@ -221,7 +221,11 @@ nil."
   (format "%s:%s" (alist-get 'pid event) (alist-get 'tid event)))
 
 (defun eprof-chrome--thread-names (events)
-  "Return a function from the keys of the threads of EVENTS to names."
+  "Return a function from the keys of the threads of EVENTS to names.
+With a second argument, non-nil, it returns what is known of the thread
+instead, as `eprof-parse-profile' takes it.  As in the Firefox Profiler,
+the main threads of processes are those whose names begin with Cr and
+end with Main, and those whose id is that of their process."
   (let ((threads (make-hash-table :test 'equal))
         (processes (make-hash-table :test 'equal))
         (pids (make-hash-table :test 'equal)))
@@ -235,11 +239,26 @@ nil."
                                                 name threads))
                         ("process_name" (puthash pid name processes))))
                   (puthash pid t pids)))
-    (lambda (key)
+    (lambda (key &optional info)
       (let* ((pid (car (split-string key ":")))
+             (tid (substring key (1+ (length pid))))
              (thread (gethash key threads))
              (process (gethash pid processes)))
-        (cond ((and thread (> (hash-table-count pids) 1))
+        (cond (info
+               (append (and (not (member pid '("" "nil"))) (list :pid pid))
+                       (and process (list :process process))
+                       (and (not (member tid '("" "nil")))
+                            (list :tid (if (string-match-p "\\`[0-9]+\\'" tid)
+                                           (string-to-number tid)
+                                         tid)))
+                       (and (or (and thread
+                                     (string-prefix-p "Cr" thread)
+                                     (string-suffix-p "Main" thread))
+                                (and (not (member pid '("" "nil" "0")))
+                                     (equal pid tid)))
+                            (list :main t))
+                       (and thread (list :name thread))))
+              ((and thread (> (hash-table-count pids) 1))
                (format "%s (%s)" thread
                        (if process (format "%s %s" process pid) pid)))
               (thread)
@@ -493,7 +512,10 @@ NAMES returns the name of a thread from its key."
        (list :source :chrome :mode :samples :group-label "category"
              :threads (eprof-import--unique-names
                        (mapcar (lambda (thread) (funcall names (car thread)))
-                               threads)))
+                               threads))
+             :thread-info (mapcar (lambda (thread)
+                                    (funcall names (car thread) t))
+                                  threads))
        (eprof-import--samples samples t)
        (eprof-import--tables builder)))))
 
@@ -506,7 +528,7 @@ from its key."
                             minimize (eprof-chrome--number
                                       (alist-get 'ts (car events))))
                    0))
-         (markers '()) (index 0)
+         (markers '()) (index 0) (infos '())
          (threads
           (cl-loop
            for (key . events) in events
@@ -519,6 +541,7 @@ from its key."
                                       (and details (list :details details)))
                                 markers))
            (cl-incf index)
+           (push (funcall names key t) infos)
            and collect
            (cons (funcall names key)
                  (cl-loop for (stack start end) in (eprof-chrome--slices
@@ -536,6 +559,7 @@ from its key."
            :interval (/ interval 1000000.0)
            :group-label "category"
            :threads (eprof-import--unique-names (mapcar #'car threads))
+           :thread-info (nreverse infos)
            :records-markers t
            :markers (eprof-chrome--rebase (nreverse markers) base))
      (eprof-import--samples
@@ -552,7 +576,10 @@ JSON is the object that they are in, or nil."
          (names (eprof-chrome--thread-names events)))
     (cond (profiles
            (let ((by-thread (eprof-chrome--by-thread events)))
-             (eprof-chrome--cpu-data
+             (append
+              (list :thread-info (cl-loop for (key) in profiles
+                                          collect (funcall names key t)))
+              (eprof-chrome--cpu-data
               (cl-loop for (key . profiles) in profiles
                        collect (cons (funcall names key) profiles))
               (cl-loop for (key) in profiles
@@ -560,7 +587,7 @@ JSON is the object that they are in, or nil."
                        nconc (eprof-chrome--markers
                               (cdr (assoc key by-thread)) thread
                               (null (cdr profiles))))
-              nil)))
+              nil))))
           ((and (< 0 (length (alist-get 'samples json)))
                 (alist-get 'stackFrames json))
            (eprof-chrome--trace-samples json names))

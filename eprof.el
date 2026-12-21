@@ -273,6 +273,9 @@ is a vector of (KIND THREAD NAME START END DATA), in the order they
 began: see `eprof-parse-profile'.  RECORDS-MARKERS is nil if the
 profiler can't record them.
 
+THREAD-INFO is nil, or a vector of what is known of each of THREADS,
+in the same order: see `eprof-parse-profile'.
+
 SOURCE is a keyword naming where the profile came from, such as `:slime':
 it finds a backend for profiles loaded from files (see
 `eprof-source-backends').  PRODUCT names the program profiled,
@@ -286,7 +289,7 @@ functions of the program's own kinds can be shown in lower case: see
 allocated."
   mode interval threads functions samples timeline names groups locations
   wall-times cpu-times start-time product internal-groups
-  markers records-markers
+  markers records-markers thread-info
   source (group-label "group") hideable case-folded (unit 'samples)
   profiling-start profiling-end)
 
@@ -294,7 +297,7 @@ allocated."
   "Make a `eprof-profile' from DATA, a plist.
 Its keys are :mode, :interval, :threads, :functions, :stacks, :samples,
 :timeline, :wall-times, :cpu-times, :start-time, :profiling-start,
-:profiling-end, :markers, :records-markers, :locations, :source,
+:profiling-end, :markers, :records-markers, :locations, :thread-info, :source,
 :product, :group-label, :internal-groups, :hideable, :case-folded and
 :unit.  All but :functions, :stacks and :samples are optional.
 
@@ -310,6 +313,14 @@ without samples, START and END are times in microseconds, by the same
 clock as :wall-times, with END nil if the marker was unfinished, and
 DATA is a plist: for `:user' markers, its :details is a text that
 describes them.
+
+:thread-info is a list with a plist for each of :threads, or nil for one
+of which nothing more is known.  Its keys, all optional, are :pid and
+:process, the id and name of the thread's process, :tid, the thread's
+own id, :main, non-nil if it is the main thread of its process, and
+:name, the thread's own name, if the one in :threads has more, such as
+its process.  Ids are numbers or strings.  The Firefox Profiler shows
+threads by process, with each process's main thread as the process.
 
 :profiling-start and :profiling-end are when profiling started and
 stopped, by that clock too.  The views count time from the former, which
@@ -362,6 +373,8 @@ The other keys are as in `eprof-profile'."
        :profiling-end (plist-get data :profiling-end)
        :markers (vconcat (plist-get data :markers))
        :records-markers (plist-get data :records-markers)
+       :thread-info (and (cl-some #'identity (plist-get data :thread-info))
+                         (vconcat (plist-get data :thread-info)))
        :source (plist-get data :source)
        :product (plist-get data :product)
        :group-label (or (plist-get data :group-label) "group")
@@ -369,6 +382,31 @@ The other keys are as in `eprof-profile'."
        :hideable (plist-get data :hideable)
        :case-folded (plist-get data :case-folded)
        :unit (or (plist-get data :unit) 'samples)))))
+
+(defun eprof--thread-info (profile thread key)
+  "Return what is known as KEY of THREAD of PROFILE, or nil.
+KEY is one of those of the plists of `eprof-parse-profile''s :thread-info."
+  (let ((info (eprof-profile-thread-info profile)))
+    (and info (< thread (length info))
+         (plist-get (aref info thread) key))))
+
+(defun eprof--thread-description (profile thread)
+  "Return the name of THREAD of PROFILE, with what is known of its process."
+  (let ((name (aref (eprof-profile-threads profile) thread))
+        (pid (eprof--thread-info profile thread :pid))
+        (tid (eprof--thread-info profile thread :tid))
+        (process (eprof--thread-info profile thread :process)))
+    (concat name
+            (if tid (format "\nThread %s" tid) "")
+            (if (eprof--thread-info profile thread :main)
+                (if tid ", the main one" "\nThe main thread")
+              "")
+            (if (or pid process)
+                (format "\nProcess %s"
+                        (string-join (delq nil (list process
+                                                     (and pid (format "%s" pid))))
+                                     " "))
+              ""))))
 
 (defun eprof--function-name (profile id)
   (car (aref (eprof-profile-functions profile) id)))
@@ -4937,7 +4975,9 @@ The stack chart always shows a single one, even if none was selected."
                                      " ")
                              label-width nil ?\s)
                             'face (cond ((eql selected thread) 'bold)
-                                        ((not shown) 'shadow)))
+                                        ((not shown) 'shadow))
+                            'help-echo (eprof--thread-description
+                                        profile thread))
                 (cl-loop
                  with life = (eprof--thread-lifetime profile thread)
                  with slice = (/ (- (cdr range) (car range)) (float columns))
@@ -7148,7 +7188,8 @@ thread's markers."
         (stacks '())
         (sample-stacks '())
         (name (aref (eprof-profile-threads profile) index)))
-    (cl-flet ((func-id (f)
+    (cl-flet ((info (key) (eprof--thread-info profile index key))
+              (func-id (f)
                 (or (gethash f func-ids)
                     (progn (push f funcs)
                            (puthash f (hash-table-count func-ids) func-ids))))
@@ -7192,11 +7233,16 @@ thread's markers."
           (registerTime . 0)
           (unregisterTime . :null)
           (pausedRanges . [])
-          (name . ,name)
-          (isMainThread . ,(if (equal name "main thread") t :false))
-          (processName . ,(eprof--product profile))
-          (pid . "1")
-          (tid . ,(1+ index))
+          (name . ,(or (info :name) name))
+          (isMainThread . ,(if (if (eprof-profile-thread-info profile)
+                                   (info :main)
+                                 ;; SBCL's, from profiles without them.
+                                 (equal name "main thread"))
+                               t
+                             :false))
+          (processName . ,(or (info :process) (eprof--product profile)))
+          (pid . ,(format "%s" (or (info :pid) 1)))
+          (tid . ,(or (info :tid) (1+ index)))
           (nativeSymbols . ((libIndex . []) (address . []) (name . [])
                             (functionSize . []) (length . 0)))
           ;; Frames are functions: there is nothing to tell apart the

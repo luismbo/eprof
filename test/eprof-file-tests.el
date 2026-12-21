@@ -43,7 +43,7 @@
              (\"FOO\" :GROUP NIL :KIND :ODD))
  :STACKS ((0 NIL 14) (1 0 31) (0 NIL 15) (1 2 33) (2 0) (3 NIL))
  :MARKERS ((:GC \"GC\" 5 6.0f0 :THREAD \"finalizer\" :GENERATION 1))
- :THREADS ((:NAME \"main\"
+ :THREADS ((:NAME \"main\" :PID 4242 :PROCESS \"sbcl\" :TID 4242 :MAIN T
             :SAMPLES ((3 20.0 1/5) (1 1.0d+1 0.1d0) (4 30 3.0D-1 2))
             :MARKERS ((:USER \"phase\" 2.0004 NIL :DETAILS \"one\")
                       (:GC \"GC\" 25 26)))
@@ -221,6 +221,19 @@
               (should (search-forward " 100000.001)" nil t)))
             (should (= (eprof-profile-interval profile) 0.01))))
       (delete-file file))))
+
+(ert-deftest eprof-file-processes ()
+  "Threads keep their processes and ids, and their own names."
+  (let ((profile (eprof-file-tests--read eprof-file-tests--example)))
+    (should (equal (eprof-profile-thread-info profile)
+                   [(:pid 4242 :process "sbcl" :tid 4242 :main t) nil]))
+    (setf (eprof-profile-thread-info profile)
+          [(:pid "10" :process "app" :tid 10 :main t :name "main")
+           (:tid "x" :name "other")])
+    (should (equal (eprof-profile-thread-info
+                    (eprof-file-tests--again profile))
+                   [(:pid "10" :process "app" :tid 10 :main t)
+                    (:tid "x" :name "other")]))))
 
 (provide 'eprof-file-tests)
 
