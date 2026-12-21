@@ -828,6 +828,26 @@ unless these are all in upper case."
             (should-not hl-line-mode)))
       (kill-buffer buffer))))
 
+(ert-deftest eprof-tree-keeps-scroll ()
+  "Redrawing the call tree, as when it shifts or a node expands, keeps
+its windows scrolled where they were."
+  (let ((state (eprof--make-state (eprof-tests--profile) nil))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (with-current-buffer (eprof--show 'tree state)
+              (eprof-tree-expand-all)
+              (goto-char (point-max))
+              (forward-line -1)
+              (set-window-start nil (line-beginning-position 0))
+              (let ((start (line-number-at-pos (window-start))))
+                (should (> start 1))
+                (eprof--tree-render)
+                (should (= (line-number-at-pos (window-start)) start)))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-selection ()
   "The call tree and flame graph share the selected call node, which
 follows transforms."

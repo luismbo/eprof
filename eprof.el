@@ -3313,7 +3313,12 @@ Return their keys, in tree order."
          (line 0)
          (todo (mapcar (lambda (child)
                          (list child 0 (list (eprof-node-func child))))
-                       (eprof-node-children root))))
+                       (eprof-node-children root)))
+         ;; Erasing the buffer would scroll its windows to the top.
+         (starts (mapcar (lambda (window)
+                           (cons window (line-number-at-pos
+                                         (window-start window))))
+                         (get-buffer-window-list nil nil t))))
     (eprof--setup-lines)
     (clrhash eprof--positions)
     (erase-buffer)
@@ -3344,7 +3349,14 @@ Return their keys, in tree order."
           (progn (goto-char pos) (move-to-column old-column))
         (goto-char (point-min))
         (forward-line (1- old-line))
-        (eprof--tree-goto-name)))))
+        (eprof--tree-goto-name)))
+    (pcase-dolist (`(,window . ,start-line) starts)
+      (set-window-start window
+                        (save-excursion
+                          (goto-char (point-min))
+                          (forward-line (1- start-line))
+                          (point))
+                        t))))
 
 (defun eprof--tree-insert-line (profile node depth key expanded total
                                               show-self flags columns)
