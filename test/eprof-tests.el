@@ -1402,6 +1402,85 @@ loaded profiles get buffers of their own."
         (delete-file file)
         (eprof-tests--kill-buffers)))))
 
+(ert-deftest eprof-counter-values ()
+  "Counters' levels and rates, by slices of time and at moments."
+  (let ((memory (eprof--make-counter :kind :accumulated :unit :bytes
+                                     :times [10000 20000 30000]
+                                     :counts [1000 500 -1200]))
+        (rate (eprof--make-counter :kind :rate :unit :number
+                                   :times [20000 30000] :counts [5 10])))
+    ;; The most in each, and none before the first sample or long after
+    ;; the last.
+    (should (equal (eprof--counter-slices memory '(0 . 40000) 4 10000)
+                   [nil 1000 1500 300]))
+    (should (equal (eprof--counter-slices memory '(0 . 40000) 3 10000)
+                   [1000 1500 1500]))
+    (should (equal (eprof--counter-slices memory '(0 . 60000) 6 10000)
+                   [nil 1000 1500 300 300 nil]))
+    ;; The first sample is of an interval.
+    (should (equal (eprof--counter-slices rate '(0 . 40000) 4 10000)
+                   [nil 500.0 1000.0 nil]))
+    (should (equal (eprof--counter-slices rate '(15000 . 25000) 1 10000)
+                   [750.0]))
+    (should (equal (eprof--counter-scale memory [nil 1000 1500 300])
+                   '(300 . 1500)))
+    (should (equal (eprof--counter-scale rate [nil 500.0 1000.0 nil])
+                   '(0 . 1000.0)))
+    (should (= (eprof--counter-value memory 25000 10000) 1500))
+    (should-not (eprof--counter-value memory 5000 10000))
+    (should (= (eprof--counter-value rate 25000 10000) 1000))
+    (should (= (eprof--counter-change memory '(15000 . 30000)) -700))
+    (should (equal (eprof--counter-text memory -700 t) "-700 B"))
+    (should (equal (eprof--counter-text memory 2000000 t) "+2.0 MB"))
+    (should (equal (eprof--counter-text rate 500.0) "500/s"))
+    (should (equal (eprof--counter-text
+                    (eprof--make-counter :kind :rate :unit :percent)
+                    500.0 nil 1000.0)
+                   "50%"))))
+
+(ert-deftest eprof-timeline-counters ()
+  "Counters have rows in the timeline, after the threads, which keys skip."
+  (let* ((state (eprof-tests--timed-state))
+         (profile (eprof-state-profile state))
+         (eprof-show-timeline t))
+    (setf (eprof-profile-counters profile)
+          (vector (eprof--make-counter :name "Memory" :kind :accumulated
+                                       :unit :bytes :thread 1
+                                       :times [10000 30000 45000]
+                                       :counts [1000000 1000000 -1500000])))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (with-current-buffer (eprof--buffer-name state 'timeline)
+              (let ((lines (split-string (buffer-string) "\n")))
+                (should (= (length lines) 4))
+                (should (string-match-p
+                         "\\`Memory +▃+▇+▁+\\'" (nth 3 lines))))
+              (goto-char (point-min))
+              (forward-line 3)
+              (should-not (get-text-property (point) 'eprof-thread))
+              (should (eql (get-text-property (point) 'eprof-counter) 0))
+              (should (string-match-p
+                       "\\`Memory\nup to 1.0 MB, at "
+                       (eprof--strip-counter-echo
+                        nil (current-buffer)
+                        (+ (line-beginning-position)
+                           eprof--strip-label-width 1))))
+              ;; Down from the last thread stays there.
+              (forward-line -1)
+              ;; Threads tell what is known of them.
+              (should (string-prefix-p
+                       "idle\n\nmouse-1"
+                       (get-text-property (point) 'help-echo)))
+              (eprof-timeline-next-line)
+              (should (= (line-number-at-pos) 3))
+              (eprof--set-preview '(20000 . 40000))
+              (should (string-match-p "· Memory \\+1\\.0 MB"
+                                      (eprof--strip-header-line)))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-timeline-spot ()
   "The views go to what was running at the timeline's point."
   (let* ((state (eprof-tests--timed-state))

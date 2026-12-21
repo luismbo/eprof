@@ -181,6 +181,7 @@ nil."
       (dolist (sample thread) (cl-decf (nth 1 sample) base)))
     (append
      (list :source :chrome
+           :chrome-base base
            :mode :cpu
            :profiling-start 0
            :profiling-end (and end (round (- end base)))
@@ -299,8 +300,10 @@ that nest, as function calls, and the others."
            (let ((begun (pop (gethash async asyncs))))
              (when begun (setf (nth 2 begun) start))))
           ((or "i" "I" "R" "n")
-           (setf (nth 2 this) start)
-           (push this others)))))
+           ;; Those of counters are counters.
+           (unless (equal name "UpdateCounters")
+             (setf (nth 2 this) start)
+             (push this others))))))
     ;; What didn't end lasted until the end.
     (dolist (span open) (setf (nth 2 span) last))
     (cons (nreverse spans) (nreverse others))))
@@ -510,6 +513,7 @@ NAMES returns the name of a thread from its key."
         (dolist (sample thread) (cl-decf (nth 1 sample) base)))
       (append
        (list :source :chrome :mode :samples :group-label "category"
+             :chrome-base base
              :threads (eprof-import--unique-names
                        (mapcar (lambda (thread) (funcall names (car thread)))
                                threads))
@@ -556,6 +560,7 @@ from its key."
                0))))
     (append
      (list :source :chrome :mode :time
+           :chrome-base base
            :interval (/ interval 1000000.0)
            :group-label "category"
            :threads (eprof-import--unique-names (mapcar #'car threads))
@@ -569,8 +574,85 @@ from its key."
       t)
      (eprof-import--tables builder))))
 
+(defconst eprof-chrome--update-counters
+  '((jsHeapSizeUsed "JS heap" :bytes) (documents "Documents" :number)
+    (nodes "Nodes" :number) (jsEventListeners "Listeners" :number))
+  "The counters of UpdateCounters events, which Chrome's developer tools
+show: (KEY NAME UNIT).")
+
+(defun eprof-chrome--counters (events base infos)
+  "Return the counters of EVENTS, for `eprof-parse-profile'.
+They are the values of counter events, whose phase is C, and those of
+UpdateCounters events, which Chrome's developer tools show.  BASE is
+when the profile's time starts, in microseconds, and INFOS what is known
+of its threads, as `eprof-parse-profile' takes it: a counter is of the
+main thread of its process, or of another of its threads."
+  (let ((series (make-hash-table :test 'equal)) (order '())
+        (keys (make-hash-table :test 'equal)))
+    (cl-flet ((add (pid name key unit value ts)
+                (let ((id (list pid name key)))
+                  (unless (gethash id series)
+                    (push id order)
+                    (puthash id (list unit) series))
+                  (push (cons ts value) (cdr (gethash id series))))))
+      (cl-loop
+       for event across events
+       for name = (alist-get 'name event)
+       for args = (alist-get 'args event)
+       for ts = (eprof-chrome--number (alist-get 'ts event))
+       for pid = (format "%s" (alist-get 'pid event))
+       when ts
+       do (cond ((and (equal (alist-get 'ph event) "C") (stringp name)
+                      (consp args))
+                 (pcase-dolist (`(,key . ,value) args)
+                   (when (numberp value)
+                     (puthash (cons pid name)
+                              (cl-adjoin key (gethash (cons pid name) keys))
+                              keys)
+                     (add pid name key :number value ts))))
+                ((equal name "UpdateCounters")
+                 (pcase-dolist (`(,key ,label ,unit)
+                                eprof-chrome--update-counters)
+                   (let ((value (alist-get key (alist-get 'data args))))
+                     (when (numberp value)
+                       (add pid label nil unit value ts))))))))
+    (cl-loop
+     for (pid name key) in (nreverse order)
+     for (unit . samples) = (gethash (list pid name key) series)
+     for sorted = (cl-stable-sort (nreverse samples) #'< :key #'car)
+     for previous = 0
+     collect
+     (list :name (if (and key (cdr (gethash (cons pid name) keys)))
+                     (format "%s %s" name key)
+                   name)
+           :kind :accumulated
+           :unit unit
+           :thread (or (cl-position-if (lambda (info)
+                                         (and (equal (plist-get info :pid) pid)
+                                              (plist-get info :main)))
+                                       infos)
+                       (cl-position pid infos
+                                    :key (lambda (info) (plist-get info :pid))
+                                    :test #'equal))
+           :times (mapcar (lambda (sample) (round (- (car sample) base)))
+                          sorted)
+           ;; The values are levels, and counts what changed.
+           :counts (mapcar (lambda (sample)
+                             (prog1 (- (cdr sample) previous)
+                               (setq previous (cdr sample))))
+                           sorted)))))
+
 (defun eprof-chrome--trace-data (events json)
   "Return EVENTS, those of a trace, for `eprof-parse-profile'.
+JSON is the object that they are in, or nil."
+  (let ((data (eprof-chrome--trace-sources events json)))
+    (append (list :counters (eprof-chrome--counters
+                             events (or (plist-get data :chrome-base) 0)
+                             (plist-get data :thread-info)))
+            data)))
+
+(defun eprof-chrome--trace-sources (events json)
+  "Return EVENTS, those of a trace, for `eprof-parse-profile', but counters.
 JSON is the object that they are in, or nil."
   (let* ((profiles (eprof-chrome--trace-profiles events))
          (names (eprof-chrome--thread-names events)))

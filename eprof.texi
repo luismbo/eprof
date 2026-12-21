@@ -399,6 +399,18 @@ id, if the profile has them.  The stack chart shows a single thread, the
 busiest one if none was selected, and the timeline then marks that one.
 @kbd{?} in the timeline shows a menu of its commands.
 
+@cindex counters
+Some profiles have @dfn{counters}: values of a process sampled over time,
+such as how much memory it used.  Each has a line in the timeline, after
+the threads, and in the color the profile gives it, if any.  A
+@dfn{level}, such as of memory, is drawn as the Firefox Profiler draws it,
+from the least to the most in the time shown, and each column has the
+most there was then; a @dfn{rate}, such as of CPU used, is drawn from
+zero, with the average of each column.  The mouse on a column tells its
+value, and the header line tells their values at the mark, and how much
+a level changed or the average of a rate in the selected time range.
+The keys that move between threads skip them.
+
 Samples do not tell when something began, and there are none during
 garbage collection.  For that there are @dfn{markers}, which some
 profilers record, such as newer versions of SBCL's: garbage collections,
@@ -516,12 +528,13 @@ the whole profile in the Firefox Profiler's format, or if it ends in
 The files that the Firefox Profiler saves, which end in @file{.json} or
 @file{.json.gz}, have the profiles of Firefox, and those of samply and
 other programs that write its format.  All of the threads with samples or
-markers are shown.  eprof keeps which process each one is of, and which
+markers are shown, and so are counters, such as of memory.  eprof keeps
+which process each one is of, and which
 are main threads, so that a profile it saves in that format again has
 its threads under the same processes.  Markers are described as the Firefox Profiler does,
 but garbage collections in Firefox are markers like others, as they don't
 stop every thread.  In profiles with JavaScript, the other functions are
-shown as foreign.  Allocations, counters and screenshots are not shown.
+shown as foreign.  Allocations and screenshots are not shown.
 The profiles that Firefox itself writes, without the Firefox Profiler, are
 in another format: open them there, and save them.
 
@@ -537,7 +550,10 @@ Node.js writes a CPU profile, a @file{.cpuprofile} file, when run with
 allocated, with @option{--heap-prof}.  Chrome's developer tools save what
 their Performance panel recorded as a trace, in the Trace Event Format.
 eprof shows the threads of a trace that have a CPU profile, with their
-other events as markers.  As in the Firefox Profiler, the main thread of
+other events as markers.  Its counter events, whose phase is @samp{C},
+are counters, and so are the size of the JavaScript heap and the counts
+of documents, nodes and listeners that Chrome's developer tools show.
+Each of their values is a level.  As in the Firefox Profiler, the main thread of
 a process is the one whose name begins with @samp{Cr} and ends with
 @samp{Main}, as @samp{CrRendererMain} does, or whose id is the process's.  If there is none, as in those of
 @command{clang -ftime-trace}, it shows how long events lasted as if they
@@ -751,6 +767,48 @@ the samples of that thread only.  The threads of a process without a
 main thread in the profile, and those that don't say their process, are
 under a track that can't be selected.
 @end table
+
+@section Counters
+
+Counters are values of a process sampled over time, as its memory or its
+CPU use.  A file can have them in @code{:counters}, after
+@code{:eprof}, as a list with the properties of each:
+
+@example
+ :counters ((:name "Memory" :kind :accumulated :unit :bytes :thread 0
+             :samples ((0 1048576) (10 4096) (20 -524288 3))))
+@end example
+
+@table @code
+@item :name
+What the timeline calls it.
+@item :description
+More about it, if needed.
+@item :kind
+@code{:accumulated} if its counts add up to a level, as of memory in
+use, or @code{:rate} if each count is of the time since the sample
+before, as of CPU used.  @code{:accumulated} if missing.
+@item :unit
+@code{:bytes}, @code{:percent} or @code{:number}, which it is if missing.
+A rate in percents is shown as a share of the most it ever was.
+@item :color
+The name of a color for its line in the timeline, such as
+@code{"orange"}.
+@item :thread
+The position in @code{:threads} of the main thread of its process, or of
+another of its threads.  The Firefox Profiler shows it with that
+process.
+@item :samples
+A list of @code{(@var{time} @var{count} @var{number})}: when it was
+sampled, in milliseconds as samples' times are, what changed since the
+sample before, and optionally, in how many changes, as of allocations.
+The first sample of a level is the level then, if known, and that of a
+rate is of a sampling interval before it.
+@end table
+
+Only @code{:samples} is needed.  The Firefox Profiler has counters too,
+which eprof reads, and writes them when it saves a profile in that
+format.
 
 @section Markers
 

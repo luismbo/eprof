@@ -295,6 +295,71 @@
                      '(("main" "app" "10" 10 t)
                        ("other" "child" "11" 12 :false)))))))
 
+(defconst eprof-firefox-tests--counters
+  "\"counters\": [
+  {\"name\": \"processCPU\", \"category\": \"CPU\", \"pid\": \"10\",
+   \"mainThreadIndex\": 0,
+   \"samples\": {\"length\": 2, \"time\": [501, 502], \"count\": [5, 7]},
+   \"display\": {\"graphType\": \"line-rate\", \"unit\": \"percent\",
+                 \"color\": \"grey\", \"label\": \"Process CPU\", \"sortWeight\": 40}},
+  {\"name\": \"malloc\", \"category\": \"Memory\", \"description\": \"Memory allocated\",
+   \"pid\": \"11\", \"mainThreadIndex\": 1,
+   \"sampleGroups\": [{\"samples\": {\"length\": 3, \"timeDeltas\": [501, 1, 1],
+                                   \"count\": [100, -20, 5], \"number\": [3, 1, 2]}}]},
+  {\"name\": \"unknown\", \"pid\": \"99\", \"mainThreadIndex\": 7,
+   \"samples\": {\"length\": 1, \"time\": [501], \"count\": [1]}}],"
+  "Counters of the profile `eprof-firefox-tests--new': of its two
+processes, in old and new versions of the format, and of a process
+that isn't there.")
+
+(defun eprof-firefox-tests--with-counters ()
+  "Return `eprof-firefox-tests--new', read with counters."
+  (eprof-firefox-tests--read
+   (replace-regexp-in-string "^ \"threads\": \\["
+                             (concat " " eprof-firefox-tests--counters
+                                     "\n \"threads\": [")
+                             eprof-firefox-tests--new t t)))
+
+(defun eprof-firefox-tests--counter (counter)
+  "Return COUNTER as a plist, with its slots as keys."
+  (cl-loop for slot in '(name description kind unit color thread times counts
+                              numbers)
+           nconc (list (intern (format ":%s" slot))
+                       (cl-struct-slot-value 'eprof-counter slot counter))))
+
+(ert-deftest eprof-firefox-counters ()
+  "Counters are read as the Firefox Profiler shows them, and exported."
+  (skip-unless (featurep 'let-alist))
+  (let ((profile (eprof-firefox-tests--with-counters)))
+    ;; By the weights of their order.
+    (should (equal (mapcar #'eprof-firefox-tests--counter
+                           (eprof-profile-counters profile))
+                   '((:name "Memory" :description "Memory allocated"
+                            :kind :accumulated :unit :bytes :color "orange"
+                            :thread 1 :times [1000 2000 3000]
+                            :counts [100 -20 5] :numbers [3 1 2])
+                     (:name "Process CPU" :description nil :kind :rate
+                            :unit :percent :color "grey" :thread 0
+                            :times [1000 2000] :counts [5 7] :numbers nil)
+                     (:name "unknown" :description nil :kind :rate
+                            :unit :number :color "grey" :thread nil
+                            :times [1000] :counts [1] :numbers nil))))
+    (let ((counters (alist-get 'counters
+                               (eprof--firefox-profile
+                                (eprof--make-state profile nil)))))
+      ;; That of no thread can't be shown.
+      (should (equal (mapcar (lambda (counter)
+                               (let-alist counter
+                                 (list .name .category .pid .mainThreadIndex
+                                       .samples.time .samples.count
+                                       .samples.number .display.graphType
+                                       .display.unit .display.label)))
+                             counters)
+                     '(("Memory" "Memory" "11" 1 [1.0 2.0 3.0] [100 -20 5]
+                        [3 1 2] "line-accumulated" "bytes" "Memory")
+                       ("processCPU" "CPU" "10" 0 [1.0 2.0] [5 7] nil
+                        "line-rate" "percent" "Process CPU")))))))
+
 (provide 'eprof-firefox-tests)
 
 ;;; eprof-firefox-tests.el ends here

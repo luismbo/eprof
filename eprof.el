@@ -178,6 +178,12 @@ It scrolls if there are more."
   "Face for garbage collections, in the timeline and the marker views."
   :group 'eprof)
 
+(defface eprof-counter-face
+  '((((background dark)) :foreground "#6c9ef8")
+    (t :foreground "#268bd2"))
+  "Face for counters in the timeline, such as memory, without a color."
+  :group 'eprof)
+
 (defface eprof-timeline-absent
   '((((background dark)) :background "#333333")
     (t :background "#e4e4e4"))
@@ -274,7 +280,8 @@ began: see `eprof-parse-profile'.  RECORDS-MARKERS is nil if the
 profiler can't record them.
 
 THREAD-INFO is nil, or a vector of what is known of each of THREADS,
-in the same order: see `eprof-parse-profile'.
+in the same order: see `eprof-parse-profile'.  COUNTERS is a vector of
+`eprof-counter's, values of processes over time, such as their memory.
 
 SOURCE is a keyword naming where the profile came from, such as `:slime':
 it finds a backend for profiles loaded from files (see
@@ -289,15 +296,55 @@ functions of the program's own kinds can be shown in lower case: see
 allocated."
   mode interval threads functions samples timeline names groups locations
   wall-times cpu-times start-time product internal-groups
-  markers records-markers thread-info
+  markers records-markers thread-info (counters [])
   source (group-label "group") hideable case-folded (unit 'samples)
   profiling-start profiling-end)
+
+(cl-defstruct (eprof-counter
+               (:constructor eprof--make-counter)
+               (:copier nil))
+  "A value of a process sampled over time, such as its memory.
+NAME is what its row in the timeline says, and DESCRIPTION, a string or
+nil, says more.  KIND is `:accumulated' if its counts add up to a level,
+as of memory in use, or `:rate' if each is of the time since the one
+before, as of CPU used.  UNIT is `:bytes', `:percent' (of the most there
+was, as CPU) or `:number'.  COLOR is the name of a color, or nil.  THREAD
+is the main thread of its process, or any thread of that process, or nil
+if none is in the profile.  TIMES is a vector of the times of its
+samples, in order, in microseconds by the clock of the profile's
+`wall-times', and COUNTS a vector of what changed at each.  NUMBERS is
+nil, or a vector of how many things changed, as allocations.
+MOST-RATE caches what `eprof--counter-most-rate' returns."
+  name description (kind :accumulated) (unit :number) color thread
+  times counts numbers most-rate)
+
+(defun eprof--parse-counter (data)
+  "Return the `eprof-counter' that DATA, a plist, describes, or nil.
+See `eprof-parse-profile'."
+  (let ((times (vconcat (plist-get data :times)))
+        (counts (vconcat (plist-get data :counts)))
+        (numbers (plist-get data :numbers)))
+    (and (> (length times) 0)
+         (= (length times) (length counts))
+         (eprof--make-counter
+          :name (or (plist-get data :name) "Counter")
+          :description (plist-get data :description)
+          :kind (if (eq (plist-get data :kind) :rate) :rate :accumulated)
+          :unit (or (car (memq (plist-get data :unit) '(:bytes :percent)))
+                    :number)
+          :color (plist-get data :color)
+          :thread (plist-get data :thread)
+          :times times
+          :counts counts
+          :numbers (and numbers (= (length numbers) (length times))
+                        (vconcat numbers))))))
 
 (defun eprof-parse-profile (data)
   "Make a `eprof-profile' from DATA, a plist.
 Its keys are :mode, :interval, :threads, :functions, :stacks, :samples,
 :timeline, :wall-times, :cpu-times, :start-time, :profiling-start,
-:profiling-end, :markers, :records-markers, :locations, :thread-info, :source,
+:profiling-end, :markers, :records-markers, :locations, :thread-info,
+:counters, :source,
 :product, :group-label, :internal-groups, :hideable, :case-folded and
 :unit.  All but :functions, :stacks and :samples are optional.
 
@@ -321,6 +368,10 @@ own id, :main, non-nil if it is the main thread of its process, and
 :name, the thread's own name, if the one in :threads has more, such as
 its process.  Ids are numbers or strings.  The Firefox Profiler shows
 threads by process, with each process's main thread as the process.
+
+:counters is a list of plists, each with the slots of an `eprof-counter'
+as keys, :times, :counts and :numbers being lists or vectors.  Only
+:times and :counts are needed.
 
 :profiling-start and :profiling-end are when profiling started and
 stopped, by that clock too.  The views count time from the former, which
@@ -373,6 +424,8 @@ The other keys are as in `eprof-profile'."
        :profiling-end (plist-get data :profiling-end)
        :markers (vconcat (plist-get data :markers))
        :records-markers (plist-get data :records-markers)
+       :counters (vconcat (delq nil (mapcar #'eprof--parse-counter
+                                            (plist-get data :counters))))
        :thread-info (and (cl-some #'identity (plist-get data :thread-info))
                          (vconcat (plist-get data :thread-info)))
        :source (plist-get data :source)
@@ -4743,6 +4796,10 @@ Click a thread's name, or press \\`SPC' on it, to show only its samples.
 thread.  The stack chart shows a single thread, which is then the one
 marked here, and clicking a time of another thread shows that one.
 
+Counters, such as of memory, have lines after the threads: the mouse
+on one tells its value, and the header line tells their values at the
+mark and what they did in the selection.
+
 The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
 \\`0' hides the timeline, and \\`q' quits the view along with it.  \\`?' shows
 a menu of these commands.
@@ -4849,6 +4906,7 @@ keep, undoing the selection."
                                    (eprof--format-usage
                                     (eprof--strip-preview-usage)))
                            'face 'eprof-timeline-selection)
+               (eprof--counters-text profile preview)
                " "
                (eprof--strip-button "[zoom]" 'zoom
                                           "zoom into the selection" 'link)
@@ -4865,7 +4923,203 @@ keep, undoing the selection."
                " "
                (eprof--format-usage eprof--strip-spot-usage)
                ", "
-               eprof--strip-spot-label))))))))
+               eprof--strip-spot-label
+               (let ((middle (/ (+ (cadr spot) (cddr spot)) 2.0)))
+                 (eprof--counters-text profile (cons middle middle)))))))))))
+
+;;; Counters
+
+(defun eprof--counter-interval (profile)
+  "Return the time before the first sample of a counter of PROFILE.
+It is the sampling interval, in microseconds."
+  (* 1e6 (or (eprof-profile-interval profile) 0.001)))
+
+(defun eprof--counter-levels (counter)
+  "Return the level of COUNTER after each of its samples, from 0."
+  (let ((level 0))
+    (cl-map 'vector (lambda (count) (setq level (+ level count)))
+            (eprof-counter-counts counter))))
+
+(defun eprof--counter-sample-start (counter i interval)
+  "Return the start of the time that sample I of COUNTER is of.
+INTERVAL is that of the first."
+  (let ((times (eprof-counter-times counter)))
+    (if (= i 0) (- (aref times 0) interval) (aref times (1- i)))))
+
+(defun eprof--counter-slices (counter range columns interval)
+  "Return the values of COUNTER in RANGE, split in COLUMNS slices.
+The result is a vector with a number or nil for each slice.  For a
+level, it is the most there was in the slice; for a rate, the average,
+per second, over the part of the slice that its samples are of.  It is
+nil where there is nothing to tell: before the first sample, more than
+INTERVAL after the last, or for a rate, where no sample is of."
+  (let* ((times (eprof-counter-times counter))
+         (n (length times))
+         (start (float (car range)))
+         (slice (/ (- (cdr range) start) columns))
+         (slices (make-vector columns nil)))
+    (if (eq (eprof-counter-kind counter) :accumulated)
+        (let ((levels (eprof--counter-levels counter))
+              (i 0) (last nil))
+          (while (and (< i n) (< (aref times i) start))
+            (setq last (aref levels i))
+            (cl-incf i))
+          (dotimes (column columns)
+            (let* ((from (+ start (* column slice)))
+                   (end (+ start (* (1+ column) slice)))
+                   ;; The level before, unless it changed right then.
+                   (most (and (not (and (< i n) (<= (aref times i) from)))
+                              last)))
+              (while (and (< i n) (< (aref times i) end))
+                (setq most (if most (max most (aref levels i))
+                             (aref levels i))
+                      last (aref levels i))
+                (cl-incf i))
+              (when (and most (or (< i n)
+                                  (<= from (+ (aref times (1- n)) interval))))
+                (aset slices column most)))))
+      (let ((sums (make-vector columns 0.0))
+            (covered (make-vector columns 0.0)))
+        (dotimes (i n)
+          (let* ((a (eprof--counter-sample-start counter i interval))
+                 (b (aref times i))
+                 (duration (max 1 (- b a)))
+                 (count (aref (eprof-counter-counts counter) i)))
+            (when (and (< a (cdr range)) (> b start))
+              (cl-loop
+               for column from (max 0 (floor (- a start) slice))
+               below (min columns (1+ (floor (- b start) slice)))
+               for from = (+ start (* column slice))
+               for overlap = (- (min b (+ from slice)) (max a from))
+               when (> overlap 0)
+               do (cl-incf (aref sums column)
+                           (/ (* count overlap) duration))
+               (cl-incf (aref covered column) overlap)))))
+        (dotimes (column columns)
+          (when (> (aref covered column) 0)
+            (aset slices column (/ (* 1e6 (aref sums column))
+                                   (aref covered column)))))))
+    slices))
+
+(defun eprof--counter-scale (counter values)
+  "Return the bottom and top of COUNTER's graph of VALUES, as a cons.
+VALUES are numbers or nil.  A level goes from the least to the most, and
+a rate from 0."
+  (let ((known (delq nil (append values nil))))
+    (cons (if (and known (eq (eprof-counter-kind counter) :accumulated))
+              (apply #'min known)
+            0)
+          (if known (apply #'max known) 0))))
+
+(defun eprof--counter-value (counter time interval)
+  "Return the value of COUNTER at TIME, or nil if unknown.
+That of a level is after the last sample before TIME, and that of a
+rate, per second, of the sample whose time TIME is in."
+  (let* ((times (eprof-counter-times counter))
+         (n (length times))
+         (i (cl-loop for i below n
+                     while (<= (aref times i) time)
+                     finally return i)))
+    (if (eq (eprof-counter-kind counter) :accumulated)
+        (and (> i 0) (<= time (+ (aref times (1- n)) interval))
+             (aref (eprof--counter-levels counter) (1- i)))
+      (when (and (< i n)
+                 (> time (eprof--counter-sample-start counter i interval)))
+        (/ (* 1e6 (aref (eprof-counter-counts counter) i))
+           (max 1 (- (aref times i)
+                     (eprof--counter-sample-start counter i interval))))))))
+
+(defun eprof--counter-change (counter range)
+  "Return how much COUNTER changed in the time RANGE: its counts there."
+  (cl-loop for time across (eprof-counter-times counter)
+           for count across (eprof-counter-counts counter)
+           when (and (> time (car range)) (<= time (cdr range)))
+           sum count))
+
+(defun eprof--counter-most-rate (counter interval)
+  "Return the most per second that COUNTER, a rate, ever had."
+  (or (eprof-counter-most-rate counter)
+      (setf (eprof-counter-most-rate counter)
+            (cl-loop for i below (length (eprof-counter-times counter))
+                     maximize (/ (* 1e6 (aref (eprof-counter-counts counter)
+                                              i))
+                                 (max 1 (- (aref (eprof-counter-times counter)
+                                                 i)
+                                           (eprof--counter-sample-start
+                                            counter i interval))))))))
+
+(defun eprof--counter-text (counter value &optional signed most)
+  "Return VALUE, of COUNTER, as text.
+If SIGNED, it is a change, which has a sign.  MOST is the most per
+second that a counter of percents had, which is its 100%."
+  (let* ((rate (eq (eprof-counter-kind counter) :rate))
+         (sign (if (and signed (> value 0)) "+" ""))
+         (text
+          (pcase (eprof-counter-unit counter)
+            (:bytes (concat (if (< value 0) "-" sign)
+                            (eprof--format-bytes (round (abs value)))))
+            (:percent (if (and rate most (> most 0))
+                          (format "%s%d%%" sign (round (* 100 value) most))
+                        (format "%s%.3g" sign value)))
+            (_ (format "%s%.4g" sign value)))))
+    (if (and rate (not (eq (eprof-counter-unit counter) :percent)))
+        (concat text "/s")
+      text)))
+
+(defun eprof--counter-summary (profile counter range)
+  "Return what COUNTER of PROFILE did in RANGE, or at it if it is a moment.
+That is its value then, or how much it changed, or its average rate."
+  (let ((interval (eprof--counter-interval profile))
+        (moment (< (- (cdr range) (car range)) 1)))
+    (if (or moment (eq (eprof-counter-kind counter) :rate))
+        (let ((value (if moment
+                         (eprof--counter-value counter (car range) interval)
+                       (aref (eprof--counter-slices counter range 1 interval)
+                             0))))
+          (and value
+               (eprof--counter-text
+                counter value nil
+                (and (eq (eprof-counter-unit counter) :percent)
+                     (eprof--counter-most-rate counter interval)))))
+      (eprof--counter-text counter (eprof--counter-change counter range) t))))
+
+(defun eprof--counter-label (profile counter)
+  "Return the name of COUNTER of PROFILE, as the timeline shows it.
+If others have the same, it has that of its process, or of its thread."
+  (let ((name (eprof-counter-name counter))
+        (thread (eprof-counter-thread counter)))
+    (if (and thread
+             (cl-find-if (lambda (other)
+                           (and (not (eq other counter))
+                                (equal (eprof-counter-name other) name)))
+                         (eprof-profile-counters profile)))
+        (format "%s (%s)" name
+                (or (eprof--thread-info profile thread :process)
+                    (eprof--thread-info profile thread :pid)
+                    (aref (eprof-profile-threads profile) thread)))
+      name)))
+
+(defvar-local eprof--counters-text nil
+  "The last text of `eprof--counters-text', as (PROFILE RANGE TEXT).
+The header line is redrawn often.")
+
+(defun eprof--counters-text (profile range)
+  "Return what PROFILE's counters did in RANGE, for the header line."
+  (if (and (eq (car eprof--counters-text) profile)
+           (equal (cadr eprof--counters-text) range))
+      (nth 2 eprof--counters-text)
+    (let ((text (mapconcat
+                 (lambda (counter)
+                   (let ((summary (eprof--counter-summary profile counter
+                                                          range)))
+                     (if summary
+                         (format " · %s %s"
+                                 (eprof--counter-label profile counter)
+                                 summary)
+                       "")))
+                 (eprof-profile-counters profile) "")))
+      (setq eprof--counters-text (list profile range text))
+      text)))
 
 (defun eprof--format-usage (usage)
   "Return USAGE, a share of a CPU, for the header line."
@@ -4939,8 +5193,15 @@ The stack chart always shows a single one, even if none was selected."
          (range (eprof--strip-shown-range))
          (names (eprof-profile-threads profile))
          (window (get-buffer-window nil t))
-         (label-width (min 20 (1+ (cl-loop for name across names
-                                           maximize (string-width name)))))
+         (label-width (min 20 (1+ (max (cl-loop for name across names
+                                                maximize (string-width name))
+                                       (cl-loop for counter across
+                                                (eprof-profile-counters profile)
+                                                maximize (string-width
+                                                          (eprof--counter-label
+                                                           profile counter))
+                                                into most
+                                                finally return (or most 0))))))
          (columns (max 10 (- (if window
                                  (eprof--window-columns window)
                                80)
@@ -4975,9 +5236,7 @@ The stack chart always shows a single one, even if none was selected."
                                      " ")
                              label-width nil ?\s)
                             'face (cond ((eql selected thread) 'bold)
-                                        ((not shown) 'shadow))
-                            'help-echo (eprof--thread-description
-                                        profile thread))
+                                        ((not shown) 'shadow)))
                 (cl-loop
                  with life = (eprof--thread-lifetime profile thread)
                  with slice = (/ (- (cdr range) (car range)) (float columns))
@@ -5002,10 +5261,60 @@ The stack chart always shows a single one, even if none was selected."
         (add-text-properties
          from (point)
          (list 'eprof-thread thread
-               'help-echo (format "%s\n\
+               'help-echo (format "%s\n\n\
 mouse-1: on the name, show only this thread\n\
 mouse-1: on a time, show what was running\n\
-drag mouse-1: select a time range" (aref names thread))))))
+drag mouse-1: select a time range"
+                                  (eprof--thread-description profile
+                                                             thread))))))
+    (cl-loop
+     with interval = (eprof--counter-interval profile)
+     for counter across (eprof-profile-counters profile)
+     for index from 0
+     do (let* ((values (eprof--counter-slices counter range columns
+                                              interval))
+               (scale (eprof--counter-scale counter values))
+               (span (- (cdr scale) (car scale)))
+               (level (eq (eprof-counter-kind counter) :accumulated))
+               (color (eprof-counter-color counter))
+               (face (if (and (stringp color) (color-defined-p color))
+                         (list :foreground color)
+                       'eprof-counter-face))
+               (from (1+ (point))))
+          (insert "\n"
+                  (propertize (truncate-string-to-width
+                               (concat (truncate-string-to-width
+                                        (eprof--counter-label profile counter)
+                                        (1- label-width) nil nil "…")
+                                       " ")
+                               label-width nil ?\s)
+                              'face 'italic)
+                  (cl-loop
+                   for value across values
+                   concat
+                   (let ((bar (cond ((null value) nil)
+                                    ;; As in the Firefox Profiler, a level
+                                    ;; is drawn from the least shown.
+                                    ;; Halves up, whatever the rounding
+                                    ;; errors.
+                                    (level (if (> span 0)
+                                               (1+ (floor
+                                                    (+ 0.5 1e-9
+                                                       (/ (* 6.0 (- value
+                                                                    (car scale)))
+                                                          span))))
+                                             4))
+                                    ((and (> value 0) (> span 0))
+                                     (max 1 (floor (+ 0.5 1e-9
+                                                      (/ (* 7.0 value)
+                                                         span))))))))
+                     (if bar
+                         (propertize (string (aref eprof--strip-bars bar))
+                                     'face face)
+                       " "))))
+          (add-text-properties from (point)
+                               (list 'eprof-counter index
+                                     'help-echo #'eprof--strip-counter-echo))))
     (goto-char (point-min))
     (forward-line (if new 1 (1- line)))
     (move-to-column (if new label-width column))
@@ -5019,6 +5328,40 @@ drag mouse-1: select a time range" (aref names thread))))))
     (eprof--strip-update-spot)
     (eprof--chart-align state)
     (eprof--marker-chart-align state)))
+
+(defun eprof--strip-counter-echo (_window object position)
+  "Return the help of the counter at POSITION in OBJECT, the timeline.
+That is its name and, on a time, its value then."
+  (when (bufferp object)
+    (with-current-buffer object
+      (save-excursion
+        (goto-char position)
+        (let* ((profile (eprof-state-profile (eprof--state)))
+               (counter (aref (eprof-profile-counters profile)
+                              (get-text-property position 'eprof-counter)))
+               (slice (eprof--strip-slice-at-point))
+               (range (and slice (eprof--strip-slices-range slice slice)))
+               (interval (eprof--counter-interval profile))
+               (value (and range (aref (eprof--counter-slices
+                                        counter range 1 interval)
+                                       0)))
+               (summary (and value
+                             (eprof--counter-text
+                              counter value nil
+                              (and (eq (eprof-counter-unit counter) :percent)
+                                   (eprof--counter-most-rate counter
+                                                             interval))))))
+          (concat (eprof--counter-label profile counter)
+                  (let ((text (eprof-counter-description counter)))
+                    (if text (concat ": " text) ""))
+                  (cond (summary
+                         (format "\n%s %s, at %s"
+                                 (if (eq (eprof-counter-kind counter) :rate)
+                                     "averaging" "up to")
+                                 summary (eprof--range-label profile range)))
+                        (range "\nunknown then")
+                        (t ""))
+                  "\n\ndrag mouse-1: select a time range"))))))
 
 (defun eprof--strip-range-slices (range)
   "Return the slices of the time RANGE, as (FIRST . END)."
@@ -5091,7 +5434,9 @@ Do nothing if there is no room."
            (nthreads (length (eprof-profile-threads
                               (eprof-state-profile state))))
            ;; The header line and the ruler take one line each.
-           (height (+ 2 (min nthreads eprof-timeline-max-threads))))
+           (height (+ 2 (min nthreads eprof-timeline-max-threads)
+                      (length (eprof-profile-counters
+                               (eprof-state-profile state))))))
       (with-current-buffer buffer
         (unless (derived-mode-p 'eprof-timeline-mode)
           (eprof-timeline-mode))
@@ -7365,6 +7710,7 @@ whatever the views show."
               (when selected
                 `((initialSelectedThreads . [,selected]))))))
       (libs . [])
+      (counters . ,(eprof--firefox-counters profile threads))
       (threads . ,(vconcat (mapcar (lambda (i)
                                      (eprof--firefox-thread
                                       profile i
@@ -7374,6 +7720,68 @@ whatever the views show."
                                    threads)))
       ;; After the threads, which add to it.
       (shared . ((stringArray . ,(vconcat (nreverse strings))))))))
+
+(defconst eprof--firefox-graph-colors
+  '("blue" "green" "grey" "ink" "magenta" "orange" "purple" "red" "teal"
+    "yellow")
+  "The colors that the Firefox Profiler can draw counters with.")
+
+(defun eprof--firefox-counters (profile threads)
+  "Return the counters of PROFILE in the Firefox Profiler's format.
+THREADS are the indexes of the threads exported, in order.  A counter
+is of the process of its thread, and shown with the first of those
+threads that is of that process, the main one if it is there.  Those of
+processes without any are left out, and so are all of them if the times
+of samples are unknown, as they then don't line up with those exported."
+  (cl-flet ((pid (thread)
+              (format "%s" (or (and thread
+                                    (eprof--thread-info profile thread :pid))
+                               1))))
+    (if
+     (null (eprof-profile-wall-times profile))
+     []
+     (vconcat
+      (cl-loop
+       for counter across (eprof-profile-counters profile)
+       for thread = (eprof-counter-thread counter)
+       for pid = (pid thread)
+       for index = (or (and thread (cl-position thread threads))
+                       (cl-position pid threads :key #'pid :test #'equal))
+       for kind = (eprof-counter-kind counter)
+       for unit = (eprof-counter-unit counter)
+       for numbers = (eprof-counter-numbers counter)
+       when index
+       collect
+       `((name . ,(if (eq unit :percent) "processCPU"
+                    (eprof-counter-name counter)))
+         ;; The Firefox Profiler describes those of memory and CPU by
+         ;; their categories.
+         (category . ,(cond ((and (eq kind :accumulated) (eq unit :bytes))
+                             "Memory")
+                            ((eq unit :percent) "CPU")
+                            (t "Other")))
+         (description . ,(or (eprof-counter-description counter) ""))
+         (pid . ,pid)
+         (mainThreadIndex . ,index)
+         (samples
+          . ((time . ,(cl-map 'vector (lambda (time) (/ time 1000.0))
+                              (eprof-counter-times counter)))
+             (count . ,(eprof-counter-counts counter))
+             ,@(and numbers `((number . ,numbers)))
+             (length . ,(length (eprof-counter-times counter)))))
+         ;; Versions before 62 don't have this, and newer ones keep it.
+         (display
+          . ((graphType . ,(if (eq kind :rate) "line-rate"
+                             "line-accumulated"))
+             (unit . ,(pcase unit (:bytes "bytes") (:percent "percent")
+                             (_ "")))
+             (color . ,(or (car (member (eprof-counter-color counter)
+                                        eprof--firefox-graph-colors))
+                           (if (eq unit :bytes) "orange" "grey")))
+             (markerSchemaLocation . ,(if (eq unit :bytes) "timeline-memory"
+                                        :null))
+             (sortWeight . ,(if (eq unit :bytes) 20 50))
+             (label . ,(eprof-counter-name counter))))))))))
 
 (defun eprof--firefox-json (state)
   "Return STATE's profile as JSON for the Firefox Profiler, in UTF-8.

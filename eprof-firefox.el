@@ -36,7 +36,7 @@
 ;; - Samples can have the time since the previous one instead (50).
 ;; - Markers had only one time (before 29), and now a start and an end.
 ;;
-;; Not read: allocations, counters, screenshots, and the original places
+;; Not read: allocations, screenshots, and the original places
 ;; of code with source maps.
 ;;
 ;; The format that Firefox itself writes, "Gecko profiles", is another.
@@ -334,6 +334,93 @@ profile: GCs then stopped every thread."
               (push marker markers))))))
     markers))
 
+;;; Counters
+
+(defun eprof-firefox--counter-display (counter)
+  "Return how to show COUNTER: (KIND UNIT COLOR LABEL SORT-WEIGHT).
+Profiles before version 62 don't say, and the Firefox Profiler then goes
+by its category and name."
+  (let* ((display (alist-get 'display counter))
+         (name (or (alist-get 'name counter) "Counter"))
+         (default
+          (pcase (list (alist-get 'category counter) name)
+            ((or `("Memory" ,_) `(,_ "malloc"))
+             '(:accumulated :bytes "orange" "Memory" 20))
+            (`("Bandwidth" ,_) '(:rate :bytes "blue" "Bandwidth" 10))
+            ('("CPU" "processCPU") '(:rate :percent "grey" "Process CPU" 40))
+            (_ (list :rate :number "grey" name 50)))))
+    (if (not (consp display))
+        default
+      (list (pcase (alist-get 'graphType display)
+              ("line-accumulated" :accumulated)
+              ("line-rate" :rate)
+              (_ (nth 0 default)))
+            (pcase (alist-get 'unit display)
+              ("bytes" :bytes)
+              ("percent" :percent)
+              ('nil (nth 1 default))
+              (_ :number))
+            (or (alist-get 'color display) (nth 2 default))
+            (let ((label (alist-get 'label display)))
+              (if (and (stringp label) (not (equal label ""))) label
+                (nth 3 default)))
+            (or (alist-get 'sortWeight display) (nth 4 default))))))
+
+(defun eprof-firefox--counters (json threads base)
+  "Return the counters of JSON, for `eprof-parse-profile'.
+THREADS are those of its threads that eprof shows, and BASE is the time
+the profile's times count from, in milliseconds."
+  (let ((all (append (alist-get 'threads json) nil))
+        (counters '()))
+    (cl-loop
+     for counter across (or (alist-get 'counters json) [])
+     for groups = (alist-get 'sampleGroups counter)
+     ;; Before version 43, samples were in sample groups.
+     for samples = (or (alist-get 'samples counter)
+                       (alist-get 'samples (if (vectorp groups)
+                                               (eprof-import--ref groups 0)
+                                             groups)))
+     for main = (eprof-import--ref (vconcat all)
+                                   (alist-get 'mainThreadIndex counter))
+     for pid = (alist-get 'pid counter)
+     for thread = (or (and main (cl-position main threads :test #'eq))
+                      (and pid
+                           (cl-position (format "%s" pid) threads
+                                        :key (lambda (thread)
+                                               (format "%s" (alist-get
+                                                             'pid thread)))
+                                        :test #'equal)))
+     for times = (and samples (eprof-firefox--times samples base))
+     for counts = (alist-get 'count samples)
+     for numbers = (alist-get 'number samples)
+     for (kind unit color label weight) = (eprof-firefox--counter-display
+                                           counter)
+     when (and (vectorp times) (vectorp counts))
+     do (let ((kept (cl-loop for i below (min (length times) (length counts))
+                             when (aref times i) collect i)))
+          (when kept
+            (push (cons (if (numberp weight) weight 0)
+                        (list :name label
+                              :description
+                              (let ((text (alist-get 'description counter)))
+                                (and (stringp text) (not (equal text ""))
+                                     text))
+                              :kind kind :unit unit :color color
+                              :thread thread
+                              :times (mapcar (lambda (i) (aref times i)) kept)
+                              :counts (mapcar (lambda (i)
+                                                (or (aref counts i) 0))
+                                              kept)
+                              :numbers (and (vectorp numbers)
+                                            (mapcar (lambda (i)
+                                                      (or (eprof-import--ref
+                                                           numbers i)
+                                                          0))
+                                                    kept))))
+                  counters))))
+    ;; As the Firefox Profiler orders them.
+    (mapcar #'cdr (cl-stable-sort (nreverse counters) #'< :key #'car))))
+
 ;;; Profiles
 
 (defun eprof-firefox--thread-info (thread)
@@ -523,6 +610,7 @@ between the samples of each thread, if they are known."
             :group-label (if kinds "group" "resource")
             :threads (eprof-firefox--thread-names threads)
             :thread-info (mapcar #'eprof-firefox--thread-info threads)
+            :counters (and timed (eprof-firefox--counters json threads base))
             :functions (reverse (eprof-firefox--builder-functions builder))
             :locations (and (cl-some #'identity locations) (reverse locations))
             :stacks (reverse (eprof-firefox--builder-stacks builder))

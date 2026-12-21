@@ -2,6 +2,7 @@
 
 (require 'eprof-file)
 (require 'eprof-tests)
+(require 'eprof-firefox-tests)
 
 (defun eprof-file-tests--read (text &optional file)
   "Return the profile in TEXT, read as from FILE."
@@ -234,6 +235,42 @@
                     (eprof-file-tests--again profile))
                    [(:pid "10" :process "app" :tid 10 :main t)
                     (:tid "x" :name "other")]))))
+
+(ert-deftest eprof-file-counters ()
+  "Counters are written and read again, and their samples put in order."
+  (let ((profile (eprof-file-tests--read eprof-file-tests--example)))
+    (setf (eprof-profile-counters profile)
+          (vector (eprof--make-counter :name "Memory" :kind :accumulated
+                                       :unit :bytes :thread 0
+                                       :times [0 1500] :counts [4096 -96]
+                                       :numbers [2 1])
+                  (eprof--make-counter :name "CPU" :description "All of it"
+                                       :kind :rate :unit :percent
+                                       :color "grey"
+                                       :times [10000] :counts [3.5])))
+    (let ((again (eprof-file-tests--again profile)))
+      (should (equal (mapcar #'eprof-firefox-tests--counter
+                             (eprof-profile-counters again))
+                     (mapcar #'eprof-firefox-tests--counter
+                             (eprof-profile-counters profile))))))
+  (let ((profile (eprof-file-tests--read
+                  (replace-regexp-in-string
+                   " :THREADS" " :COUNTERS ((:NAME \"Heap\" :KIND :RATE :THREAD 0
+                     :SAMPLES ((2 10 1) (1 5 1))))
+ :THREADS" eprof-file-tests--example t t))))
+    (should (equal (mapcar #'eprof-firefox-tests--counter
+                           (eprof-profile-counters profile))
+                   '((:name "Heap" :description nil :kind :rate :unit :number
+                            :color nil :thread 0 :times [1000 2000]
+                            :counts [5 10] :numbers [1 1])))))
+  (dolist (wrong '("(:THREAD 9 :SAMPLES ((1 2)))" "(:SAMPLES ((1)))"
+                   "(:SAMPLES (x))"))
+    (should-error
+     (eprof-file-tests--read
+      (replace-regexp-in-string
+       " :THREADS" (format " :COUNTERS (%s)\n :THREADS" wrong)
+       eprof-file-tests--example t t))
+     :type 'user-error)))
 
 (provide 'eprof-file-tests)
 

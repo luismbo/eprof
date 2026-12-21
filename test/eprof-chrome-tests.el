@@ -2,6 +2,7 @@
 
 (require 'eprof-chrome)
 (require 'eprof-tests)
+(require 'eprof-firefox-tests)
 
 (defun eprof-chrome-tests--read (text)
   "Return the profile that TEXT, a file, has."
@@ -143,8 +144,31 @@
                  \"dur\": 9000"
                 "\"tid\": 2, \"ph\": \"B\", \"name\": \"open\", \"ts\": 9000"
                 "\"tid\": 2, \"ph\": \"E\", \"ts\": 10000"
-                "\"tid\": 3, \"ph\": \"i\", \"name\": \"alone\", \"ts\": 1"))
+                "\"tid\": 3, \"ph\": \"i\", \"name\": \"alone\", \"ts\": 1"
+                ;; Counters, of the process, not markers.
+                "\"tid\": 2, \"ph\": \"C\", \"name\": \"queue\", \"ts\": 3000,
+                 \"args\": {\"size\": 1, \"waiting\": 2}"
+                "\"tid\": 2, \"ph\": \"C\", \"name\": \"queue\", \"ts\": 2000,
+                 \"args\": {\"size\": 3}"
+                "\"tid\": 2, \"ph\": \"C\", \"name\": \"jobs\", \"ts\": 2000,
+                 \"args\": {\"n\": 5}"
+                "\"tid\": 1, \"ph\": \"I\", \"name\": \"UpdateCounters\",
+                 \"ts\": 4000, \"args\": {\"data\": {\"jsHeapSizeUsed\": 4096}}"))
          (profile (eprof-chrome-tests--read text)))
+    (should (equal (mapcar #'eprof-firefox-tests--counter
+                           (eprof-profile-counters profile))
+                   '((:name "queue size" :description nil :kind :accumulated
+                            :unit :number :color nil :thread 0
+                            :times [1999 2999] :counts [3 -2] :numbers nil)
+                     (:name "queue waiting" :description nil
+                            :kind :accumulated :unit :number :color nil
+                            :thread 0 :times [2999] :counts [2] :numbers nil)
+                     (:name "jobs" :description nil :kind :accumulated
+                            :unit :number :color nil :thread 0
+                            :times [1999] :counts [5] :numbers nil)
+                     (:name "JS heap" :description nil :kind :accumulated
+                            :unit :bytes :color nil :thread 0
+                            :times [3999] :counts [4096] :numbers nil))))
     (should (= (eprof-profile-interval profile) 1e-06))
     ;; The main thread has the id of its process.
     (should (equal (eprof-profile-thread-info profile)

@@ -171,6 +171,66 @@ That is its process, ids and whether it is the main one."
               (and (plist-get thread :main) (list :main t))
               (and (stringp own) (list :name own))))))
 
+(defun eprof-file--counters (counters nthreads)
+  "Return COUNTERS, as in a file, for `eprof-parse-profile'.
+There are NTHREADS threads."
+  (eprof-file--check (listp counters) "%S are not counters" counters)
+  (cl-loop
+   for counter in counters
+   for thread = (plist-get counter :thread)
+   for samples = (plist-get counter :samples)
+   do (eprof-file--check (and (listp counter) (listp samples)
+                              (or (null thread)
+                                  (and (natnump thread) (< thread nthreads))))
+                         "%S is not a counter" counter)
+   (dolist (sample samples)
+     (eprof-file--check (and (consp sample) (numberp (car sample))
+                             (numberp (cadr sample))
+                             (or (null (cddr sample)) (numberp (nth 2 sample))))
+                        "%S is not a sample of a counter" sample))
+   collect (let ((sorted (cl-stable-sort (copy-sequence samples) #'<
+                                         :key #'car)))
+             (list :name (let ((name (plist-get counter :name)))
+                           (if (stringp name) name "Counter"))
+                   :description (let ((text (plist-get counter :description)))
+                                  (and (stringp text) text))
+                   :kind (plist-get counter :kind)
+                   :unit (plist-get counter :unit)
+                   :color (let ((color (plist-get counter :color)))
+                            (and (stringp color) color))
+                   :thread thread
+                   :times (mapcar (lambda (sample)
+                                    (eprof-file--microseconds (car sample)))
+                                  sorted)
+                   :counts (mapcar #'cadr sorted)
+                   :numbers (and (cl-every #'cddr sorted)
+                                 (mapcar (lambda (sample) (nth 2 sample))
+                                         sorted))))))
+
+(defun eprof-file--counter-rows (profile)
+  "Return the counters of PROFILE, as in a file.
+Each is a cons of its properties but its samples, and its samples."
+  (cl-loop
+   for counter across (eprof-profile-counters profile)
+   for numbers = (eprof-counter-numbers counter)
+   collect (cons
+            (eprof-file--plist
+             :name (substring-no-properties (eprof-counter-name counter))
+             :description (let ((text (eprof-counter-description counter)))
+                            (and text (substring-no-properties text)))
+             :kind (eprof-counter-kind counter)
+             :unit (eprof-counter-unit counter)
+             :color (eprof-counter-color counter)
+             :thread (eprof-counter-thread counter))
+            (cl-loop for time across (eprof-counter-times counter)
+                           for count across (eprof-counter-counts counter)
+                           for i from 0
+                           collect (append
+                                    (list (eprof-file--milliseconds time)
+                                          count)
+                                    (and numbers
+                                         (list (aref numbers i))))))))
+
 (defun eprof-file--markers (markers thread name)
   "Return MARKERS, as in a file, for `eprof-parse-profile'.
 THREAD is the id of the thread they are of, and NAME its name, or both
@@ -250,6 +310,8 @@ are nil."
                       (plist-get data :profiling-end))
       :threads names
       :thread-info (mapcar #'eprof-file--thread-info threads)
+      :counters (eprof-file--counters (plist-get data :counters)
+                                      (length threads))
       :functions (eprof-file--functions functions (or (nth 2 language) :code))
       :locations (eprof-file--locations functions directory)
       :stacks (mapcar (lambda (stack) (list (nth 0 stack) (nth 1 stack)))
@@ -481,6 +543,17 @@ It is the whole profile, whatever the views show."
     (when others
       (insert "\n")
       (eprof-file--insert-rows ":markers" others t))
+    (let ((counters (eprof-file--counter-rows profile)))
+      (when counters
+        (insert "\n :counters\n (")
+        (cl-loop for (properties . samples) in counters
+                 for first = t then nil
+                 do (insert (if first "" "\n  ")
+                            (substring (prin1-to-string properties) 0 -1)
+                            "\n  ")
+                 (eprof-file--insert-rows ":samples" samples)
+                 (insert ")"))
+        (insert ")")))
     (insert "\n :threads\n (")
     (cl-loop
      for name across (eprof-profile-threads profile)
