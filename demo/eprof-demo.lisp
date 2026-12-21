@@ -6,12 +6,13 @@
 ;;
 ;; This does nothing useful, but its profile has something for each of
 ;; the profile views to show: phases of different work, deep
-;; recursion, sleeping, garbage collection, and threads that start, wait
-;; for others and end.  eprof-demo.eprof is a profile of it, made by SBCL's
-;; sb-sprof in :TIME mode, with the functions CRUNCH, SORT-STUFF,
-;; HASH-STUFF and HANDLE-REQUEST traced.  Its stacks begin at the function
-;; of each thread: SBCL's own frames above it were left out, and so were
-;; SBCL's other threads.
+;; recursion, sleeping, garbage collection, a heap that grows and
+;; shrinks, and threads that start, wait for others and end.
+;; eprof-demo.eprof is a profile of it, made by SBCL's sb-sprof in :TIME
+;; mode, with the functions CRUNCH, SORT-STUFF, HASH-STUFF and
+;; HANDLE-REQUEST traced.  Its stacks begin at the function of each
+;; thread: SBCL's own frames above it were left out, and so were SBCL's
+;; other threads.  "make demo" records it again, with record-demo.lisp.
 ;;
 ;;; Code:
 
@@ -72,8 +73,10 @@
 (defvar *index* nil)
 
 (defun build-index ()
-  "Keep many conses, so that garbage collections take a while."
-  (setf *index* (loop repeat 1500000 for i from 0 collect (list i))))
+  "Keep many objects, so that the heap grows and garbage collections
+take a while."
+  (setf *index* (loop for i below 1000000
+                      collect (list i (format nil "entry ~D" i)))))
 
 (defun phase-4 ()
   (build-index)

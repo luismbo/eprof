@@ -27,7 +27,7 @@
            poster="images/stack-chart.png" src="images/timeline.mp4"
            aria-label="Selecting a time range in the timeline. The call tree follows, and then the same range is shown as a stack chart and a flame graph."></video>
     <img src="images/stack-chart.png" width="1516" height="870"
-         alt="A stack chart of the main thread under a timeline of three threads.">
+         alt="A stack chart of the main thread under a timeline of three threads and of the memory in use.">
     <button type="button" onclick="const v = document.getElementById('tour');
       if (v.paused) v.play(); else v.pause();
       this.textContent = v.paused ? 'Play' : 'Pause'">Pause</button>
@@ -41,10 +41,10 @@
   <div class="views">
     <figure class="wide">
       <img loading="lazy" src="images/stack-chart.png" width="1516" height="870"
-           alt="Stack chart, with rows of markers above the stacks and garbage collections between them.">
+           alt="Stack chart, with rows of markers above the stacks and garbage collections between them, under a timeline of threads and memory.">
       <figcaption><h3>Stack chart and timeline</h3>
-      <p>What each thread was doing over time, with garbage collections and the
-      phases that the program marked.</p></figcaption>
+      <p>What each thread was doing over time, with garbage collections, the
+      phases that the program marked, and the memory in use.</p></figcaption>
     </figure>
     <figure>
       <img loading="lazy" src="images/call-tree.png" width="1096" height="660"

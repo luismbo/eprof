@@ -30,6 +30,9 @@
 ;;   with `T'.
 ;; - In the timeline, select the time that "server" works on one request,
 ;;   and see what it did in the call tree.  It mostly sleeps.
+;; - Below the threads, the timeline shows the memory in use, which grows
+;;   while "index, then clean up" builds its index, and how fast it was
+;;   allocated.  Garbage collections free it.
 ;; - In the marker table, `6', compare the garbage collections, and find the
 ;;   calls of HANDLE-REQUEST that were left with a non-local exit.
 ;; - In the flame graph, `2', FIB is a tower: collapse its recursion with

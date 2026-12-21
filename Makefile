@@ -42,7 +42,19 @@ site: compile
 		_site/images/timeline.mp4
 	makeinfo --html --no-split -o _site/manual.html eprof.texi
 
-.PHONY: all compile check clean site
+# Record demo/eprof-demo.eprof again.  It needs an SBCL whose sb-sprof
+# records markers and the heap in use, and SLIME's directory.
+SBCL ?= sbcl
+SLIME ?= ../slime
+demo: compile
+	SLIME=$(abspath $(SLIME)) OUT=$(CURDIR)/demo/eprof-demo.sexp \
+		$(SBCL) --noinform --disable-debugger --no-sysinit --no-userinit \
+		--load demo/record-demo.lisp --quit </dev/null
+	PROFILE=demo/eprof-demo.sexp OUT=demo/eprof-demo.eprof \
+		$(EMACS) -Q --batch -L . $(LOAD_PATH) -l demo/record-demo.el
+	rm demo/eprof-demo.sexp
+
+.PHONY: all compile check clean site demo
 
 eprof-emacs.elc: eprof.elc
 
