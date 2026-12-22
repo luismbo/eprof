@@ -1384,10 +1384,32 @@ loaded profiles get buffers of their own."
                 (should (= (eprof-node-total eprof--root) 2))
                 (should (string-match-p "all threads · only 0[.0]*–[0-9.]+ ms"
                                         (eprof--header-line))))
-              ;; With no transforms left, Backspace undoes the range.
-              (with-current-buffer main
-                (eprof-pop-transform)
-                (should-not (eprof-state-ranges state)))
+              ;; Everywhere, Backspace undoes only transforms, and `l'
+              ;; only time ranges.
+              (dolist (buffer (list main strip))
+                (with-current-buffer buffer
+                  (eprof--push-transform '(focus-function 1))
+                  (eprof--set-ranges '((20000 . 30000) (20000 . 40000)))
+                  (call-interactively (key-binding (kbd "DEL")))
+                  (should-not (eprof-state-transforms state))
+                  (call-interactively (key-binding (kbd "DEL")))
+                  (should (= (length (eprof-state-ranges state)) 2))
+                  (eprof--push-transform '(focus-function 1))
+                  (call-interactively (key-binding "l"))
+                  (should (equal (eprof-state-ranges state)
+                                 '((20000 . 40000))))
+                  (call-interactively (key-binding "l"))
+                  (call-interactively (key-binding "l"))
+                  (should-not (eprof-state-ranges state))
+                  (should (= (length (eprof-state-transforms state)) 1))
+                  ;; With a prefix argument, all of them.
+                  (eprof--push-transform '(collapse-recursion 1))
+                  (eprof--set-ranges '((20000 . 30000) (20000 . 40000)))
+                  (eprof-timeline-zoom-out t)
+                  (should-not (eprof-state-ranges state))
+                  (should (= (length (eprof-state-transforms state)) 2))
+                  (eprof-pop-transform t)
+                  (should-not (eprof-state-transforms state))))
               ;; The strip spans the windows of callers and callees too.
               (eprof--strip-select-view)
               (eprof--show-callers-callees 1)
@@ -2303,7 +2325,7 @@ Its menu is its own."
               (should (eq (car (eprof--marker-at-point)) :gc))
               (eprof-marker-zoom)
               (should (equal (eprof--range state) '(32000 . 68000)))
-              (eprof-marker-zoom-out)
+              (eprof-timeline-zoom-out)
               (should (null (eprof--range state))))
             (with-current-buffer (eprof--show 'marker-table state)
               (should (derived-mode-p 'eprof-marker-table-mode))
@@ -2353,7 +2375,7 @@ Its menu is its own."
                               (prog1 eprof--root
                                 (eprof--show view state))))
                            2))
-                (eprof-marker-zoom-out)
+                (eprof-timeline-zoom-out)
                 (should-not (selected))
                 ;; From one marker to another.
                 (go :trace 14000)
@@ -2379,8 +2401,8 @@ Its menu is its own."
                 (go :user 5000)
                 (eprof-marker-select)
                 (should (equal (selected) '(12000 . 28000)))
-                (eprof-marker-zoom-out)
-                (eprof-marker-zoom-out)
+                (eprof-timeline-zoom-out)
+                (eprof-timeline-zoom-out)
                 (should-not (eprof--range state))
                 (go :gc 32000)
                 (eprof-marker-copy-description)

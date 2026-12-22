@@ -2369,19 +2369,18 @@ the profile came from."
            (eprof--group-function profile group)))))
 
 (defun eprof-pop-transform (&optional all)
-  "Undo the last call tree transform, or if there is none, time range.
-With prefix argument ALL, undo all of them."
+  "Undo the last call tree transform.
+With prefix argument ALL, undo all of them.  Time ranges are undone by
+\\<eprof-view-common-map>\\[eprof-timeline-zoom-out] instead."
   (interactive "P")
-  (let ((state (eprof--state)))
-    (cond (all
-           (eprof--pop-to 0)
-           (when (eprof--range state)
-             (eprof--set-ranges nil)))
-          ((null (eprof-state-transforms state))
-           (or (eprof--pop-range)
-               (message "No transforms")))
-          (t (eprof--pop-to
-              (1- (length (eprof-state-transforms state))))))))
+  (let* ((state (eprof--state))
+         (n (length (eprof-state-transforms state))))
+    (cond ((> n 0) (eprof--pop-to (if all 0 (1- n))))
+          ((eprof--range state)
+           (message "No transforms; %s undoes the time range"
+                    (substitute-command-keys
+                     "\\<eprof-view-common-map>\\[eprof-timeline-zoom-out]")))
+          (t (message "No transforms")))))
 
 (defun eprof-filter (string)
   "Show only the samples whose stack has a function matching STRING.
@@ -2796,7 +2795,7 @@ PREDICATE is called in the buffer of the view to find the value."
             ("S-<left>" "select back" eprof-timeline-extend-backward)
             ("S-<right>" "select forward" eprof-timeline-extend-forward)
             ("RET" "zoom in" eprof-timeline-zoom)
-            ("u" "zoom out" eprof-timeline-zoom-out)
+            ("l" "undo selection or zoom" eprof-timeline-zoom-out)
             ("c" "clear" eprof-timeline-cancel)]
            ["Threads"
             ("SPC" "this one or all" eprof-timeline-select-thread)
@@ -2815,7 +2814,8 @@ PREDICATE is called in the buffer of the view to find the value."
             ("s" "search..." eprof-search)
             ("H" eprof-toggle-hidden-frames
              :if eprof--menu-hideable
-             :description eprof--menu-hide-text)]
+             :description eprof--menu-hide-text)
+            ("DEL" "undo transform" eprof-pop-transform)]
            ["Profile"
             ("G" "fetch again" eprof-timeline-run-in-view)
             ("L" "load..." eprof-timeline-run-in-view)
@@ -2840,6 +2840,7 @@ PREDICATE is called in the buffer of the view to find the value."
             ("H" eprof-toggle-hidden-frames
              :if eprof--menu-hideable
              :description eprof--menu-hide-text)
+            ("l" "undo time range" eprof-timeline-zoom-out)
             ("DEL" "undo transform" eprof-pop-transform)
             ("B" "undo several..." eprof-pop-to-transform)]
            ["Function at point"
@@ -2885,7 +2886,6 @@ PREDICATE is called in the buffer of the view to find the value."
             ("{" "select up to its start" eprof-marker-select-to-start)
             ("]" "select up to its end" eprof-marker-select-to-end)
             ("x" "transform..." eprof--transform-menu)
-            ("u" "undo selection or zoom" eprof-marker-zoom-out)
             ("w" "copy description" eprof-marker-copy-description)
             ("O" "sort by next column" eprof-marker-cycle-sort
              :if ,(lambda () (eprof--menu-view-p 'marker-table)))]
@@ -3018,6 +3018,7 @@ l lower case, h highlight, s stripes; C customize"))
     (define-key map [backspace] 'eprof-pop-transform)
     (define-key map [delete] 'eprof-pop-transform)
     (define-key map [deletechar] 'eprof-pop-transform)
+    (define-key map "l" 'eprof-timeline-zoom-out)
     (define-key map "B" 'eprof-pop-to-transform)
     (define-key map "1" 'eprof-call-tree)
     (define-key map "2" 'eprof-flame-graph)
@@ -3736,7 +3737,6 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ;; transforms instead.
     (pcase-dolist (`(,key . ,command)
                    '(("[" . eprof-flamegraph-back)
-                     ("l" . eprof-flamegraph-back)
                      ("]" . eprof-flamegraph-forward)
                      ("^" . eprof-flamegraph-zoom-out)
                      ("u" . eprof-flamegraph-zoom-out)
@@ -3760,7 +3760,7 @@ it, a transform that \\[eprof-pop-transform] undoes.  \\`n' and \\`p' move
 between frames.
 
 In the graphs of callers and callees, \\`RET' or \\`mouse-1' zooms into a
-frame, \\`u' or \\`^' zooms out, \\`t' resets the zoom, and \\`[' (or \\`l')
+frame, \\`u' or \\`^' zooms out, \\`t' resets the zoom, and \\`['
 and \\`]' go back and forward through zooms.
 
 \\{eprof-graph-mode-map}"
@@ -4749,10 +4749,10 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "u" 'eprof-timeline-zoom-out)
     (define-key map "l" 'eprof-timeline-zoom-out)
     (define-key map "^" 'eprof-timeline-zoom-out)
-    (define-key map (kbd "DEL") 'eprof-timeline-zoom-out)
-    (define-key map [backspace] 'eprof-timeline-zoom-out)
-    (define-key map [delete] 'eprof-timeline-zoom-out)
-    (define-key map [deletechar] 'eprof-timeline-zoom-out)
+    (define-key map (kbd "DEL") 'eprof-pop-transform)
+    (define-key map [backspace] 'eprof-pop-transform)
+    (define-key map [delete] 'eprof-pop-transform)
+    (define-key map [deletechar] 'eprof-pop-transform)
     (define-key map (kbd "SPC") 'eprof-timeline-select-thread)
     (define-key map [S-left] 'eprof-timeline-extend-backward)
     (define-key map [S-right] 'eprof-timeline-extend-forward)
@@ -4787,8 +4787,9 @@ filtering anything.  The header line tells how much CPU the thread used.
 Drag with \\`mouse-1' to select a time range, or use \\`S-<left>' and
 \\`S-<right>', or press \\`C-SPC' and move: the profile views then show
 only the samples taken in it, and their header lines say so.  \\`RET'
-zooms into the selection, \\`l', \\`u' or \\`DEL' undoes it or goes back
-to the previous range, and \\`C-g' cancels it.  The zooms in the header
+zooms into the selection, \\`l' undoes it or goes back to the previous
+range, in the views too, and \\`C-g' cancels it.  As in the views, \\`DEL'
+undoes the last transform.  The zooms in the header
 line can be clicked to go back to them.
 
 Click a thread's name, or press \\`SPC' on it, to show only its samples.
@@ -6090,12 +6091,24 @@ or use the arrow keys with Shift"))
     (push preview (eprof-state-ranges state))
     (eprof--strip-update-views (current-buffer))))
 
-(defun eprof-timeline-zoom-out ()
-  "Undo the selection of a time range, or else the last zoom."
-  (interactive)
-  (setq eprof--strip-anchor nil)
-  (unless (eprof--pop-range)
-    (message "The timeline shows the whole profile")))
+(defun eprof-timeline-zoom-out (&optional all)
+  "Undo the selection of a time range, or else the last zoom.
+With prefix argument ALL, undo all of them.  This works in every view.
+Transforms are undone by \\<eprof-view-common-map>\
+\\[eprof-pop-transform] instead."
+  (interactive "P")
+  (let ((state (eprof--state)))
+    (dolist (buffer (eprof--buffers state))
+      (when (eq (buffer-local-value 'eprof--view buffer) 'timeline)
+        (with-current-buffer buffer
+          (setq eprof--strip-anchor nil))))
+    (cond ((and all (eprof--range state)) (eprof--set-ranges nil))
+          ((eprof--pop-range))
+          ((eprof-state-transforms state)
+           (message "No time range; %s undoes the last transform"
+                    (substitute-command-keys
+                     "\\<eprof-view-common-map>\\[eprof-pop-transform]")))
+          (t (message "No time range")))))
 
 (defun eprof-timeline-select-thread ()
   "Show only the samples of the thread at point, or if it is, of all.
@@ -6440,9 +6453,8 @@ This is for `eprof-flamegraph-draw-hook'."
     (define-key map (kbd "RET") 'eprof-marker-zoom)
     (define-key map [double-mouse-1] 'eprof-marker-mouse-zoom)
     (define-key map [mouse-2] 'eprof-marker-mouse-zoom)
-    (define-key map "^" 'eprof-marker-zoom-out)
-    ;; The last one is what messages suggest.
-    (define-key map "u" 'eprof-marker-zoom-out)
+    (define-key map "^" 'eprof-timeline-zoom-out)
+    (define-key map "u" 'eprof-timeline-zoom-out)
     (define-key map "g" 'eprof-marker-redisplay)
     (define-key map (kbd "SPC") 'eprof-marker-select)
     (define-key map "[" 'eprof-marker-select-from-start)
@@ -6479,8 +6491,8 @@ traced function, or an interval that the program marked.  Boxes of
 the same name that overlap, as when a traced function calls itself, take
 up several lines.  Unlike samples, these times are exact.
 
-\\`RET' on a box shows only the time that it took, in every view, and \\`u'
-or \\`DEL' undoes that.  \\`SPC' selects that time instead, as in the
+\\`RET' on a box shows only the time that it took, in every view, and \\`l'
+undoes that.  \\`SPC' selects that time instead, as in the
 timeline, and \\`[' and \\`]' just where the selection starts and ends.
 \\`k' shows only the samples taken inside the boxes that match the
 search, or have the same name.  \\`TAB' moves to the next box.
@@ -6515,7 +6527,7 @@ highlight would hide, or be hard to tell from."
 
 These are garbage collections, calls to traced functions, and intervals
 that the program marked.  \\`RET' shows only the time that the
-one at point took, in every view, and \\`u' or \\`DEL' undoes that.
+one at point took, in every view, and \\`l' undoes that.
 \\`SPC' selects that time instead, as in the timeline, and \\`[' and \\`]'
 just where the selection starts and ends.  \\`k' shows only the samples
 taken inside the markers that match the search, or have the same name.
@@ -6563,7 +6575,8 @@ clears the echo area."
       (eprof--set-ranges (cons range (eprof-state-ranges state))))
     (message "Showing only %s; %s goes back"
              (eprof--marker-text profile marker)
-             (substitute-command-keys "\\[eprof-marker-zoom-out]"))))
+             (substitute-command-keys
+              "\\<eprof-view-common-map>\\[eprof-timeline-zoom-out]"))))
 
 (defun eprof-marker-mouse-zoom (event)
   "Show only the time that the marker clicked on took."
@@ -6571,11 +6584,7 @@ clears the echo area."
   (mouse-set-point event)
   (eprof-marker-zoom))
 
-(defun eprof-marker-zoom-out ()
-  "Undo the selection of a time range, or else the last zoom."
-  (interactive)
-  (unless (eprof--pop-range)
-    (user-error "Not zoomed in")))
+(defalias 'eprof-marker-zoom-out #'eprof-timeline-zoom-out)
 
 ;; As in the Firefox Profiler's menu of markers.
 
@@ -6602,7 +6611,8 @@ is the most that can be selected."
     (message "Selected %s, %s; %s undoes it"
              (eprof--format-time (- to from))
              (eprof--range-label profile (cons from to))
-             (substitute-command-keys "\\[eprof-marker-zoom-out]"))))
+             (substitute-command-keys
+              "\\<eprof-view-common-map>\\[eprof-timeline-zoom-out]"))))
 
 (defun eprof-marker-select ()
   "Select the time that the marker at point took, as in the timeline."
@@ -6692,7 +6702,7 @@ inside its own markers.  This is a transform, and is undone like them."
      :active (and eprof--state
                   (eprof--times-known-p (eprof--profile)))]
     "--"
-    ["Undo selection or zoom" eprof-marker-zoom-out
+    ["Undo selection or zoom" eprof-timeline-zoom-out
      :active (and eprof--state (eprof--range eprof--state))]
     ["Copy description" eprof-marker-copy-description])
   "Menu of what to do with the marker at point.")
@@ -7085,9 +7095,9 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
      ["Keep samples inside markers" eprof-marker-keep-samples
       :active (derived-mode-p 'eprof-marker-mode)])
     ["Undo last transform" eprof-pop-transform
-     :active (or (eprof--menu-transforms-p)
-                 (and eprof--state
-                      (eprof--range eprof--state)))]
+     :active (eprof--menu-transforms-p)]
+    ["Undo time range" eprof-timeline-zoom-out
+     :active (and eprof--state (eprof--range eprof--state))]
     ["Go back to a step..." eprof-pop-to-transform
      :active (eprof--menu-transforms-p)]
     "--"
@@ -7177,6 +7187,8 @@ menu cannot find it, as the key runs `eprof-timeline-run-in-view'."
     ["Start selecting" eprof-timeline-mark]
     ["Zoom into selection" eprof-timeline-zoom]
     ["Undo selection or zoom" eprof-timeline-zoom-out]
+    ["Undo last transform" eprof-pop-transform
+     :active (eprof--menu-transforms-p)]
     ["Clear mark or selection" eprof-timeline-cancel]
     "--"
     ["Only this thread, or all" eprof-timeline-select-thread]

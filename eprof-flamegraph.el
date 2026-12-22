@@ -425,7 +425,10 @@ Or a function that returns a count, its argument, as text.")
                          ""))))
     (concat (string-replace "%" "%%" left)
             (when zoomed
-              (let ((hint "l: back · t: reset "))
+              ;; The profile views have another command on `l'.
+              (let ((hint (if (eq (key-binding "l") 'eprof-flamegraph-back)
+                              "l: back · t: reset "
+                            "[: back · t: reset ")))
                 (concat
                  (propertize " " 'display
                              `(space :align-to (- right ,(string-width hint))))

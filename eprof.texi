@@ -321,8 +321,11 @@ package or library, into one.
 In the marker views, keep only the samples taken inside markers; see
 below.
 @kbditem{DEL, eprof-pop-transform}
-Undo the last transform, or if there is none, the timeline's selection
-or last zoom; with a prefix argument, all of them.
+Undo the last transform; with a prefix argument, all of them.
+@kbditem{l, eprof-timeline-zoom-out}
+Undo the timeline's selection, or else its last zoom; with a prefix
+argument, all of them.  This key and @kbd{DEL} do the same in every view
+and in the timeline.
 @kbditem{B, eprof-pop-to-transform}
 Go back to a step of the transforms, chosen in the minibuffer.
 @end table
@@ -350,7 +353,7 @@ frame at the bottom, as classic flame graphs do) or top-down (as the
 Firefox Profiler does).  They are redrawn when their window changes
 width.  The graphs of callers and callees zoom instead: @kbd{RET} or
 @kbd{mouse-1} zooms into a frame, @kbd{u} or @kbd{^} zooms out,
-@kbd{t} resets the zoom, and @kbd{[} (or @kbd{l}) and @kbd{]} go back
+@kbd{t} resets the zoom, and @kbd{[} and @kbd{]} go back
 and forward through zooms.
 
 In the call tree, @kbd{TAB} or @kbd{RET} expands or collapses a node,
@@ -387,8 +390,8 @@ Dragging with @kbd{mouse-1}, or moving with @kbd{S-@key{left}} and
 then show only the samples for that time, and their header lines say so.
 As in the stack chart, each sample stands for the time since the one
 before, so even a range between two samples shows what was running.
-@kbd{RET} zooms the timeline into the selection, @kbd{l}, @kbd{u} or
-@kbd{DEL} undoes the selection or goes back to the previous range, and
+@kbd{RET} zooms the timeline into the selection, @kbd{l}
+undoes the selection or goes back to the previous range, and
 @kbd{C-g} cancels the selection; the timeline's header line has buttons
 for these too, and tells the average CPU usage in the selection.
 Clicking a thread's name, or @kbd{SPC}, shows only its samples;
@@ -441,11 +444,11 @@ End the selection where the marker ends, or where it starts.
 @kbditem{k, eprof-marker-keep-samples}
 Show only the samples taken inside every marker that matches the search,
 or without a search, every marker with that name; see below.
-@kbditem{u, eprof-marker-zoom-out}
-Undo the selection, or else the last zoom.
 @kbditem{w, eprof-marker-copy-description}
 Copy the marker's description.
 @end table
+
+@kbd{l} undoes the selection or zoom, as in the other views.
 
 @kbd{k} answers questions such as where the time goes while handling
 requests, when there are many, with other things in between: if the
