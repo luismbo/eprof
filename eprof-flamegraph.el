@@ -1233,6 +1233,9 @@ since this runs before that relocation happens."
         buffer-undo-list t
         left-fringe-width 0)
   (cursor-intangible-mode 1)
+  ;; Changing modes forgets the variables that list the overlays, which
+  ;; would stay, as erasing the buffer does not delete them.
+  (add-hook 'change-major-mode-hook #'delete-all-overlays nil t)
   (add-hook 'post-command-hook #'eprof-flamegraph--echo nil t)
   (add-hook 'text-scale-mode-hook #'eprof-flamegraph-redraw nil t)
   (add-hook 'window-size-change-functions #'eprof-flamegraph--resized nil t)

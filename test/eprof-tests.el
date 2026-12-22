@@ -2636,6 +2636,29 @@ area shows no other message."
           (set-default 'eprof-chart-markers t)
           (eprof-tests--kill-buffers))))))
 
+(ert-deftest eprof-graph-overlays ()
+  "Switching from a graph to other views leaves no overlays behind."
+  (let ((state (eprof-tests--timed-state)))
+    (save-window-excursion
+      (unwind-protect
+          (cl-flet ((count-overlays ()
+                      (length (overlays-in (point-min) (point-max)))))
+            (delete-other-windows)
+            (setf (eprof-state-selection state) '(1 0))
+            (dolist (view '(flamegraph stack-chart))
+              (with-current-buffer (eprof--show view state)
+                (let ((before (count-overlays)))
+                  (should (> before 0))
+                  (dolist (other '(tree table marker-chart))
+                    (eprof--show other state)
+                    (should-not (cl-some (lambda (overlay)
+                                           (overlay-get overlay 'before-string))
+                                         (overlays-in (point-min)
+                                                      (point-max))))
+                    (eprof--show view state)
+                    (should (= (count-overlays) before)))))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-flamegraph-spacer-face ()
   "The blank space above a bottom-up graph has no frame's color."
   (require 'eprof-flamegraph)
