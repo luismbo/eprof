@@ -1019,23 +1019,32 @@ to keep: see `eprof--kept-times'."
                           (push new result)))))))
     (vconcat (nreverse result))))
 
+(defun eprof--view-samples (state samples &optional thread)
+  "Return SAMPLES as STATE's views show them, only those of THREAD if given.
+SAMPLES is a vector like `eprof-profile-samples', or nil for all of the
+profile's.  The result is as from `eprof--transform-samples', with
+STATE's hidden frames, transforms and filter."
+  (eprof--transform-samples (eprof-state-profile state)
+                            :samples samples
+                            :thread thread
+                            :hide (eprof-state-hide state)
+                            :transforms (reverse (eprof-state-transforms state))
+                            :filter (eprof-state-filter state)))
+
 (defun eprof--samples (&optional state)
   "Return the samples shown in STATE's views, as (STACK . COUNT) pairs."
   (let ((state (or state (eprof--state))))
     (if (not (eq (eprof-state-samples state) :none))
         (eprof-state-samples state)
       (setf (eprof-state-samples state)
-            (eprof--transform-samples
-             (eprof-state-profile state)
-             :samples (let ((range (eprof--range state))
-                            (kept (eprof--kept-times state)))
-                        (and (or range kept)
-                             (eprof--samples-between
-                              (eprof-state-profile state) range kept)))
-             :thread (eprof-state-thread state)
-             :hide (eprof-state-hide state)
-             :transforms (reverse (eprof-state-transforms state))
-             :filter (eprof-state-filter state))))))
+            (eprof--view-samples
+             state
+             (let ((range (eprof--range state))
+                   (kept (eprof--kept-times state)))
+               (and (or range kept)
+                    (eprof--samples-between
+                     (eprof-state-profile state) range kept)))
+             (eprof-state-thread state))))))
 
 (defun eprof--thread-counts (profile &optional samples)
   "Return the number of samples of each thread of PROFILE, as a vector.
@@ -1168,15 +1177,11 @@ They are those of `eprof--timeline-thread', as a list of
                      for to = (and range (min end (cdr range)))
                      when (and range (< from to))
                      collect (list stack from to time))))
-            (eprof--transform-samples
-             profile
-             :samples (vconcat (mapcar (lambda (sample)
-                                         (vector (car sample) thread
-                                                 (cdr sample)))
-                                       samples))
-             :hide (eprof-state-hide state)
-             :transforms (reverse (eprof-state-transforms state))
-             :filter (eprof-state-filter state))))))
+            (eprof--view-samples
+             state
+             (vconcat (mapcar (lambda (sample)
+                                (vector (car sample) thread (cdr sample)))
+                              samples)))))))
 
 (defun eprof--samples-total (samples)
   (let ((total 0))
@@ -5887,12 +5892,8 @@ Return nil if they or the filter leave it out."
   (let ((kept (eprof--kept-times state)))
     (and (or (null kept)
              (eprof--kept-range kept thread (nth 1 sample)))
-         (car (car (eprof--transform-samples
-                    (eprof-state-profile state)
-                    :samples (vector (vector (nth 0 sample) thread 1))
-                    :hide (eprof-state-hide state)
-                    :transforms (reverse (eprof-state-transforms state))
-                    :filter (eprof-state-filter state)))))))
+         (car (car (eprof--view-samples
+                    state (vector (vector (nth 0 sample) thread 1))))))))
 
 (defun eprof--shown-stack (state sample thread)
   "Return the stack of SAMPLE, of THREAD, as STATE's views show it.
