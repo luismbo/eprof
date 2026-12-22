@@ -39,6 +39,7 @@
 
 (require 'cl-lib)
 (require 'eprof)
+(require 'eprof-import)
 (require 'profiler)
 
 (declare-function help-fns-function-name "help-fns")
@@ -151,31 +152,20 @@ missing.  ROOT-P tells whether a function has no callers."
 (defun eprof-emacs--profile-data (log type)
   "Return LOG, a log of Emacs's profiler, as a plist for eprof.
 TYPE is `cpu' or `memory'."
-  (let ((function-ids (make-hash-table :test 'equal))
-        (functions '())
-        (stack-ids (make-hash-table :test 'equal))
-        (stacks '())
-        (counts (make-hash-table))
-        (order '())
+  (let ((builder (eprof-import--make-builder))
+        (function-ids (make-hash-table :test 'equal)) ; by name
+        (samples '())
         (backtraces '()))
-    (cl-labels ((add-function (name description)
-                  (or (gethash name function-ids)
-                      (progn
-                        (push (or description (list name nil :unknown))
-                              functions)
-                        (puthash name (hash-table-count function-ids)
-                                 function-ids))))
+    (cl-labels ((add-function (name group kind)
+                  (puthash name (eprof-import--add-function
+                                 builder name group nil nil kind)
+                           function-ids))
                 (function-id (entry)
-                  (let ((name (eprof-emacs--entry-name entry)))
-                    (or (gethash name function-ids)
-                        (add-function name (eprof-emacs--describe entry)))))
-                (stack-id (prefix f)
-                  (let ((key (cons prefix f)))
-                    (or (gethash key stack-ids)
-                        (progn
-                          (push (list f prefix) stacks)
-                          (puthash key (hash-table-count stack-ids)
-                                   stack-ids))))))
+                  (or (gethash (eprof-emacs--entry-name entry) function-ids)
+                      (apply #'add-function (eprof-emacs--describe entry))))
+                (missing-id ()
+                  (or (gethash "…" function-ids)
+                      (add-function "…" nil :unknown))))
       (maphash (lambda (backtrace count)
                  (when (> count 0)
                    (push (cons (vconcat (mapcar (lambda (entry)
@@ -192,23 +182,21 @@ TYPE is `cpu' or `memory'."
           (let ((stack nil))
             (dolist (f (eprof-emacs--stack backtrace parents
                                            (lambda (f) (eql f top))))
-              (setq stack (stack-id stack (or f (add-function "…" nil)))))
+              (setq stack (eprof-import--add-stack
+                           builder stack (or f (missing-id)))))
             (when stack
-              (unless (gethash stack counts) (push stack order))
-              (cl-incf (gethash stack counts 0) count)))))
-      (list :source :emacs
-            :product (format "GNU Emacs %s" emacs-version)
-            :mode (if (eq type 'memory) :alloc :cpu)
-            :interval (and (eq type 'cpu)
-                           (/ (or profiler-sampling-interval 1000000) 1e9))
-            :unit (if (eq type 'memory) 'bytes 'samples)
-            :group-label "library"
-            :threads '("Emacs")
-            :functions (nreverse functions)
-            :stacks (nreverse stacks)
-            :samples (mapcar (lambda (stack)
-                               (list stack 0 (gethash stack counts)))
-                             (nreverse order))))))
+              (push (list stack nil count) samples)))))
+      (append
+       (list :source :emacs
+             :product (format "GNU Emacs %s" emacs-version)
+             :mode (if (eq type 'memory) :alloc :cpu)
+             :interval (and (eq type 'cpu)
+                            (/ (or profiler-sampling-interval 1000000) 1e9))
+             :unit (if (eq type 'memory) 'bytes 'samples)
+             :group-label "library"
+             :threads '("Emacs"))
+       (eprof-import--samples (list (nreverse samples)) nil)
+       (eprof-import--tables builder)))))
 
 (defun eprof-emacs--running-p (type)
   "Whether the profiler is making a profile of TYPE, `cpu' or `memory'."
