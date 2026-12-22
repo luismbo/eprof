@@ -528,11 +528,14 @@ but remove the space."
                      ;; A line of one stretch, as high as FREE.  Its
                      ;; newline is tiny, but not less than a few pixels
                      ;; high.  Emacs drops stretches without width.
+                     ;; Without a face, it would have that of the first
+                     ;; frame, which follows it.
                      ((>= free 3)
-                      (concat (propertize " " 'display
+                      (concat (propertize " " 'face 'default 'display
                                           `(space :width 1
                                                   :height (,free)))
-                              (propertize "\n" 'face '(:height 1)))))))
+                              (propertize "\n" 'face
+                                          '(:height 1 :inherit default)))))))
           (when spacer
             (let ((overlay (make-overlay (point-min) (point-min))))
               (overlay-put overlay 'window window)

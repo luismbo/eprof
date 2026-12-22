@@ -2636,6 +2636,23 @@ area shows no other message."
           (set-default 'eprof-chart-markers t)
           (eprof-tests--kill-buffers))))))
 
+(ert-deftest eprof-flamegraph-spacer-face ()
+  "The blank space above a bottom-up graph has no frame's color."
+  (require 'eprof-flamegraph)
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (setq-local eprof-flamegraph-orientation 'bottom-up)
+      (insert (propertize "frame" 'face '(:background "red")))
+      (setq eprof-flamegraph--frame-positions (vector (point-min)))
+      (cl-letf (((symbol-function 'display-graphic-p) #'always))
+        (eprof-flamegraph--align-bottom (selected-window)))
+      (let ((spacer (overlay-get (car eprof-flamegraph--spacers)
+                                 'before-string)))
+        (should (eq (get-text-property 0 'face spacer) 'default))
+        (should (eq (plist-get (get-text-property 1 'face spacer) :inherit)
+                    'default))))))
+
 (ert-deftest eprof-firefox-markers ()
   "The Firefox Profiler gets markers, and no stacks during GC."
   (let* ((state (eprof--make-state (eprof-tests--marked-profile)
