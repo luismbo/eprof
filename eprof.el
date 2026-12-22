@@ -1578,6 +1578,17 @@ PART is `callers', `callees' or `timeline'."
       (format "*eprof: %s · %s*" (eprof-state-name state) part)
     (format "*eprof: %s*" (eprof-state-name state))))
 
+(defun eprof--part-buffer (state &optional part)
+  "Return STATE's main buffer, or its PART buffer, or nil if it has none.
+PART is as for `eprof--buffer-name'."
+  (get-buffer (eprof--buffer-name state part)))
+
+(defun eprof--part-window (state &optional part all-frames)
+  "Return a window that shows STATE's main buffer, or its PART buffer, or nil.
+PART is as for `eprof--buffer-name', and ALL-FRAMES as for
+`get-buffer-window'."
+  (get-buffer-window (eprof--buffer-name state part) all-frames))
+
 (defun eprof--unique-name (name)
   "Return NAME, or NAME<N>, so that no profile buffer has that name."
   (let ((unique name) (n 1))
@@ -1605,9 +1616,7 @@ fetched last time from the same program, now shows STATE, from scratch."
       (unless (eq old state)
         (when (and old (null part))
           (eprof--strip-delete old)
-          (dolist (part '(callers callees))
-            (let ((side (get-buffer (eprof--buffer-name old part))))
-              (when side (eprof--kill-side side)))))
+          (eprof--kill-sides old))
         ;; Forget the old profile's tree, zoom and so on.
         (unless (eq major-mode 'fundamental-mode)
           (let ((inhibit-read-only t))
@@ -1623,6 +1632,12 @@ fetched last time from the same program, now shows STATE, from scratch."
     (unless (one-window-p nil (window-frame window))
       (delete-window window)))
   (kill-buffer buffer))
+
+(defun eprof--kill-sides (state)
+  "Kill STATE's buffers of callers and callees, if any, and their windows."
+  (dolist (part '(callers callees))
+    (let ((side (eprof--part-buffer state part)))
+      (when side (eprof--kill-side side)))))
 
 (defvar eprof--expanded)
 (defvar eprof--tree-target)
@@ -1686,7 +1701,7 @@ transforms changed in between."
 From one of STATE's buffers, use the window of the main buffer, after
 removing the buffers of callers and callees; from elsewhere, pop to
 the main buffer.  The first time, tell how to fill the frame with it."
-  (let* ((old (get-buffer (eprof--buffer-name state)))
+  (let* ((old (eprof--part-buffer state))
          (new (not (and old (eq (buffer-local-value 'eprof--state old)
                                 state))))
          (buffer (eprof--state-buffer state))
@@ -1694,7 +1709,7 @@ the main buffer.  The first time, tell how to fill the frame with it."
          (window (get-buffer-window buffer))
          (layout (eprof--window-layout state)))
     (dolist (part '(callers callees))
-      (let ((side (get-buffer (eprof--buffer-name state part))))
+      (let ((side (eprof--part-buffer state part)))
         (when side
           (when (and here (eq (window-buffer) side) window)
             (select-window window))
@@ -1804,9 +1819,7 @@ The current one is marked."
             "--"
             (vector "Timeline" 'eprof-timeline
                     :style 'toggle
-                    :selected (and (get-buffer-window
-                                    (eprof--buffer-name state 'timeline))
-                                   t)
+                    :selected (and (eprof--part-window state 'timeline) t)
                     :active (and timed t))
             (vector "Full frame" 'eprof-toggle-full-frame
                     :style 'toggle
@@ -2514,8 +2527,7 @@ buffer and the rest from `eprof--window-layout'.")
 (defun eprof--side-windows (state)
   "Return the windows beside STATE's main one in the selected frame.
 They are those of the timeline, the callers and the callees."
-  (delq nil (mapcar (lambda (part)
-                      (get-buffer-window (eprof--buffer-name state part)))
+  (delq nil (mapcar (lambda (part) (eprof--part-window state part))
                     '(timeline callers callees))))
 
 (defun eprof--window-layout (state)
@@ -2538,7 +2550,7 @@ It may be of the profile fetched before it from the same program."
 (defun eprof--other-windows (state)
   "Return the selected frame's windows that aren't of STATE's profile.
 Leave out those that \\[delete-other-windows] would keep too."
-  (let* ((buffer (get-buffer (eprof--buffer-name state)))
+  (let* ((buffer (eprof--part-buffer state))
          (help (eprof--help-buffer state))
          (main (if (eq (window-buffer) buffer)
                    (selected-window)
@@ -2556,7 +2568,7 @@ Leave out those that \\[delete-other-windows] would keep too."
 (defun eprof--full-frame-p (state)
   "Return true if STATE's profile was made to fill the selected frame.
 It is not if other windows were opened since."
-  (let ((buffer (get-buffer (eprof--buffer-name state))))
+  (let ((buffer (eprof--part-buffer state)))
     (and buffer
          (eq buffer (car (gethash (selected-frame)
                                   eprof--window-layouts)))
@@ -2568,7 +2580,7 @@ It is not if other windows were opened since."
 Keep LAYOUT, a `eprof--window-layout', to go back to."
   (puthash (selected-frame)
            ;; The profile may have been shown in another frame.
-           (cons (get-buffer (eprof--buffer-name state))
+           (cons (eprof--part-buffer state)
                  (cdr (if (eq (car layout) (selected-frame))
                           layout
                         (eprof--window-layout state))))
@@ -2594,8 +2606,8 @@ The timeline and a function's callers and callees stay.  See
 `eprof-full-frame' to always open profiles that way."
   (interactive)
   (let* ((state (eprof--state))
-         (buffer (get-buffer (eprof--buffer-name state)))
-         (window (get-buffer-window buffer))
+         (buffer (eprof--part-buffer state))
+         (window (eprof--part-window state))
          (full (eprof--full-frame-p state)))
     (unless window
       (user-error "The profile's view is not shown"))
@@ -2603,8 +2615,7 @@ The timeline and a function's callers and callees stay.  See
         (message "The profile already takes up the whole frame")
       (let ((point (window-point window))
             (layout (eprof--window-layout state))
-            (selected (and (get-buffer (eprof--buffer-name state
-                                                                 'callers))
+            (selected (and (eprof--part-buffer state 'callers)
                            (eprof-state-selected state))))
         (if full
             (progn
@@ -2614,8 +2625,7 @@ The timeline and a function's callers and callees stay.  See
           (select-window window)
           ;; Lay them out again, to share the new space evenly.
           (dolist (part '(callers callees))
-            (let ((side (get-buffer-window
-                         (eprof--buffer-name state part))))
+            (let ((side (eprof--part-window state part)))
               (when side (delete-window side))))
           (eprof--fill-frame state layout))
         (if selected
@@ -2651,9 +2661,7 @@ From the callers or callees, quit just those, for the function list."
         (dolist (window (get-buffer-window-list help nil t))
           (quit-window nil window))
         (kill-buffer help))
-      (dolist (part '(callers callees))
-        (let ((side (get-buffer (eprof--buffer-name state part))))
-          (when side (eprof--kill-side side))))
+      (eprof--kill-sides state)
       (when (eprof-state-selected state)
         (setf (eprof-state-selected state) nil)
         (eprof--refresh))
@@ -4153,25 +4161,26 @@ no margin and is as wide as its window."
       (setq-local eprof-flamegraph-width (cdr layout))
     (kill-local-variable 'eprof-flamegraph-width)))
 
+(defun eprof--strip-layout (state)
+  "Return the (LABEL-WIDTH . COLUMNS) of the timeline above STATE's main window.
+Charts there use them, to line up with it.  Return nil if it isn't
+shown, or is not as wide as that window."
+  (let ((window (eprof--part-window state nil t))
+        (above (eprof--part-window state 'timeline t)))
+    (when (and window above
+               (= (window-total-width window) (window-total-width above)))
+      (with-current-buffer (window-buffer above)
+        (and (> eprof--strip-columns 0)
+             (cons eprof--strip-label-width eprof--strip-columns))))))
+
 (defun eprof--chart-align (state)
   "Line up STATE's stack chart, if it is shown, with the timeline above."
-  (let* ((chart (get-buffer (eprof--buffer-name state)))
-         (strip (get-buffer (eprof--buffer-name state 'timeline)))
-         (window (and chart (get-buffer-window chart t)))
-         (above (and strip (get-buffer-window strip t))))
-    (when (and window
+  (let ((chart (eprof--part-buffer state)))
+    (when (and (eprof--part-window state nil t)
                (eq (buffer-local-value 'eprof--view chart) 'stack-chart)
                (with-current-buffer chart
                  (derived-mode-p 'eprof-flamegraph-mode)))
-      (let* ((columns (and above
-                           (= (window-total-width window)
-                              (window-total-width above))
-                           (buffer-local-value 'eprof--strip-columns
-                                               strip)))
-             (layout (and columns (> columns 0)
-                          (cons (buffer-local-value
-                                 'eprof--strip-label-width strip)
-                                columns))))
+      (let ((layout (eprof--strip-layout state)))
         (with-current-buffer chart
           (unless (equal layout eprof--chart-layout)
             (eprof--chart-set-layout layout)
@@ -4454,7 +4463,7 @@ The transforms of the call tree apply to the function at point too.
 
 (defun eprof--callers-callees-shown (state)
   "Return the function of STATE whose callers and callees are on screen."
-  (and (get-buffer-window (eprof--buffer-name state 'callers))
+  (and (eprof--part-window state 'callers)
        (eprof-state-selected state)))
 
 (defun eprof--hide-callers-callees (state)
@@ -4596,8 +4605,8 @@ a flame graph, starts at its first line."
                             (buffer-local-value 'eprof--state buffer))
                           (eprof--buffers))))
     (let ((selected (eprof-state-selected state))
-          (table (get-buffer (eprof--buffer-name state)))
-          (callers (get-buffer (eprof--buffer-name state 'callers))))
+          (table (eprof--part-buffer state))
+          (callers (eprof--part-buffer state 'callers)))
       (when (and selected table callers (get-buffer-window table))
         (with-selected-window (get-buffer-window table)
           (with-current-buffer table
@@ -5471,13 +5480,10 @@ That is its name and, on a time, its value then."
   "Return the window above which to show STATE's timeline, or nil.
 It is the smallest one that holds every other window showing STATE's
 profile: with callers and callees, the parent of all three."
-  (let* ((main (get-buffer-window (eprof--buffer-name state)))
-         (windows (cl-remove-if-not
-                   #'identity
-                   (mapcar (lambda (part)
-                             (get-buffer-window
-                              (eprof--buffer-name state part)))
-                           '(callers callees))))
+  (let* ((main (eprof--part-window state))
+         (windows (delq nil (mapcar (lambda (part)
+                                      (eprof--part-window state part))
+                                    '(callers callees))))
          (target main))
     (cl-flet ((inside-p (window)
                 (while (and window (not (eq window target)))
@@ -5525,7 +5531,7 @@ Do nothing if there is no room."
 
 (defun eprof--strip-delete (state)
   "Remove STATE's timeline from the screen."
-  (let ((buffer (get-buffer (eprof--buffer-name state 'timeline))))
+  (let ((buffer (eprof--part-buffer state 'timeline)))
     (when buffer
       (with-current-buffer buffer
         (eprof--strip-clear-spot))
@@ -5562,7 +5568,7 @@ It shows each thread's CPU usage over time.  See
 `eprof-show-timeline' to show it by default."
   (interactive)
   (let* ((state (eprof--state))
-         (strip (get-buffer (eprof--buffer-name state 'timeline))))
+         (strip (eprof--part-buffer state 'timeline)))
     (if (and strip (get-buffer-window strip))
         (progn
           (setq eprof-show-timeline nil)
@@ -5581,8 +5587,7 @@ It shows each thread's CPU usage over time.  See
 
 (defun eprof--strip-select-view ()
   "Select the window of the view under the timeline."
-  (let ((window (get-buffer-window
-                 (eprof--buffer-name (eprof--state)))))
+  (let ((window (eprof--part-window (eprof--state))))
     (unless window
       (user-error "The profile's view is not shown"))
     (select-window window)
@@ -5594,8 +5599,7 @@ Show the timeline if it is not."
   (interactive)
   (if (eq eprof--view 'timeline)
       (eprof--strip-select-view)
-    (let ((window (get-buffer-window
-                   (eprof--buffer-name (eprof--state) 'timeline))))
+    (let ((window (eprof--part-window (eprof--state) 'timeline)))
       (if window
           (select-window window)
         (eprof-timeline)))))
@@ -5880,7 +5884,7 @@ Move the views to what was running there."
 (defun eprof--spot-sample (state)
   "Return the sample at the spot of STATE's timeline, if its thread is shown.
 See `eprof--sample-at'."
-  (let* ((strip (get-buffer (eprof--buffer-name state 'timeline)))
+  (let* ((strip (eprof--part-buffer state 'timeline))
          (spot (and strip (buffer-local-value 'eprof--strip-spot strip)))
          (shown (eprof--strip-thread state)))
     (and spot
@@ -5899,7 +5903,7 @@ See `eprof--sample-at'."
           state sample
           (car (buffer-local-value
                 'eprof--strip-spot
-                (get-buffer (eprof--buffer-name state 'timeline))))))))))
+                (eprof--part-buffer state 'timeline)))))))))
 
 (defun eprof--sample-stack (state sample thread)
   "Return the stack of SAMPLE, of THREAD, with STATE's transforms.
@@ -6833,16 +6837,10 @@ If BACKWARD, move to the previous one."
   "Return (LABEL-WIDTH COLUMNS) for the marker chart of STATE.
 They are those of the timeline, if it is above.  Otherwise, LABEL-WIDTH is
 nil, and COLUMNS is the width of the window."
-  (let* ((buffer (get-buffer (eprof--buffer-name state)))
-         (window (and buffer (get-buffer-window buffer t)))
-         (strip (get-buffer (eprof--buffer-name state 'timeline)))
-         (above (and strip (get-buffer-window strip t)))
-         (columns (and strip (buffer-local-value 'eprof--strip-columns
-                                                 strip))))
-    (if (and window above (> columns 0)
-             (= (window-total-width window) (window-total-width above)))
-        (list (buffer-local-value 'eprof--strip-label-width strip)
-              columns)
+  (let ((window (eprof--part-window state nil t))
+        (aligned (eprof--strip-layout state)))
+    (if aligned
+        (list (car aligned) (cdr aligned))
       (list nil (if window (eprof--window-columns window) 80)))))
 
 (defun eprof--marker-chart-refresh ()
@@ -7006,7 +7004,7 @@ thread or a search\n" left-out)
 
 (defun eprof--marker-chart-align (state)
   "Redraw STATE's marker chart, if it is shown and its layout changed."
-  (let ((buffer (get-buffer (eprof--buffer-name state))))
+  (let ((buffer (eprof--part-buffer state)))
     (when (and buffer
                (eq (buffer-local-value 'eprof--view buffer) 'marker-chart)
                (get-buffer-window buffer t))
