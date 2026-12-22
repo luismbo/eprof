@@ -6633,8 +6633,6 @@ clears the echo area."
   (mouse-set-point event)
   (eprof-marker-zoom))
 
-(defalias 'eprof-marker-zoom-out #'eprof-timeline-zoom-out)
-
 ;; As in the Firefox Profiler's menu of markers.
 
 (defun eprof--marker-select (start end)
