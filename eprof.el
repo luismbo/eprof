@@ -1759,6 +1759,117 @@ NAME and BACKEND are as for `eprof-add-profile'."
   (eprof-add-profile profile :name name :backend backend)
   (eprof--show 'tree eprof--last-state))
 
+;;;;; Tables of commands
+;;;
+;;; The keymaps, the transient menus, the menu bar and the menu of views in
+;;; the header line are all made from these tables.  Each entry is (KEY
+;;; COMMAND TEXT . PROPERTIES), where TEXT describes the command in the
+;;; transient menus.  The properties are:
+;;;
+;;;   :menu-text  the text in the menu bar, if not just TEXT capitalized
+;;;   :selected   for options, a form that says whether it is on
+;;;   :views      for views, the values of `eprof--view' it stands for
+;;;   :timed      for views, whether it needs the times of samples
+
+(defconst eprof--views
+  '(("1" eprof-call-tree "call tree" :views (tree))
+    ("2" eprof-flame-graph "flame graph" :views (flamegraph))
+    ("3" eprof-function-list "function list" :views (table callers callees))
+    ("4" eprof-stack-chart "stack chart" :views (stack-chart) :timed t)
+    ("5" eprof-marker-chart "marker chart" :views (marker-chart))
+    ("6" eprof-marker-table "marker table" :views (marker-table)))
+  "The views.")
+
+(defconst eprof--focus-transforms
+  '(("f" eprof-focus-function "focus function"
+     :menu-text "Focus on function")
+    ("F" eprof-focus-subtree "focus call node"
+     :menu-text "Focus on call node")
+    ("m" eprof-merge-function "merge function")
+    ("M" eprof-merge-call-node "merge call node"))
+  "The transforms that focus on functions or merge them.
+Their keys are the Firefox Profiler's, as in `eprof--drop-transforms'.")
+
+(defconst eprof--drop-transforms
+  '(("d" eprof-drop-function "drop samples with function")
+    ("c" eprof-collapse-function-subtree "collapse subtree"
+     :menu-text "Collapse function's subtree")
+    ("r" eprof-collapse-recursion "collapse recursion")
+    ("R" eprof-collapse-direct-recursion "collapse direct recursion")
+    ("C" eprof-collapse-group "collapse group"))
+  "The transforms that drop samples or collapse functions.")
+
+(defconst eprof--transforms
+  (append eprof--focus-transforms eprof--drop-transforms)
+  "The transforms of the function or call node at point.")
+
+(defconst eprof--function-commands
+  '(("=" eprof-describe-function "describe" :menu-text "Describe function")
+    ("S" eprof-callers-and-callees "callers and callees")
+    ("v" eprof-view-source "source")
+    ("D" eprof-disassemble "disassemble")
+    ("w" eprof-copy-function-name "copy name"))
+  "The other commands about the function at point.")
+
+(defconst eprof--exports
+  '(("e" eprof-export "to a file...")
+    ("f" eprof-firefox-profiler "open in Firefox Profiler")
+    ("s" eprof-speedscope "open in speedscope"))
+  "The ways to export a profile.")
+
+(defconst eprof--full-frame-option
+  '("z" eprof-toggle-full-frame "full frame"
+    :selected (and eprof--state (eprof--full-frame-p eprof--state)))
+  "The option to show a profile in the full frame.")
+
+(defconst eprof--display-options
+  '(("|" eprof-toggle-callers-callees-graphs
+     "callers and callees as flame graphs"
+     :selected (eprof--side-graphs-p))
+    ("e" eprof-toggle-chart-markers "markers above the stack chart"
+     :selected eprof-chart-markers)
+    ("i" eprof-flame-graph-toggle-orientation "flame graph bottom-up"
+     :selected (eq eprof-flame-graph-orientation 'bottom-up))
+    ("l" eprof-toggle-downcase-names "lower-case names"
+     :selected eprof-downcase-names)
+    ("h" eprof-toggle-highlight-line "highlight line"
+     :selected eprof-highlight-line)
+    ("s" eprof-toggle-stripes "stripes"
+     :selected eprof-stripes))
+  "The other options of how profiles are displayed.")
+
+(defun eprof--define-keys (map entries &optional command)
+  "Bind in MAP the keys of ENTRIES to their commands, or all to COMMAND.
+ENTRIES are from one of the tables of commands."
+  (pcase-dolist (`(,key ,own-command . ,_) entries)
+    (define-key map key (or command own-command))))
+
+(defun eprof--menu-text (entry)
+  "Return the text of ENTRY, from a table of commands, in the menu bar."
+  (let ((text (nth 2 entry)))
+    (or (plist-get (nthcdr 3 entry) :menu-text)
+        (concat (upcase (substring text 0 1)) (substring text 1)))))
+
+(defun eprof--menu-items (entries &rest properties)
+  "Return the items of ENTRIES for `easy-menu-define'.
+ENTRIES are from one of the tables of commands.  PROPERTIES are added to
+each item."
+  (mapcar (lambda (entry)
+            (let ((selected (plist-get (nthcdr 3 entry) :selected)))
+              (vconcat (list (eprof--menu-text entry) (nth 1 entry))
+                       (and selected
+                            (list :style 'toggle :selected selected))
+                       properties)))
+          entries))
+
+(defun eprof--menu-suffixes (entries &optional command)
+  "Return the suffixes of ENTRIES for `transient-define-prefix'.
+ENTRIES are from one of the tables of commands.  They run COMMAND, if
+given, instead of their own."
+  (mapcar (lambda (entry)
+            (list (nth 0 entry) (nth 2 entry) (or command (nth 1 entry))))
+          entries))
+
 ;;;;; Common view commands
 
 (defun eprof--escape (string)
@@ -1827,27 +1938,24 @@ The current one is marked."
                     (vconcat (item label `(eprof--show-tree ,inverted-p)
                                    (and shown last))
                              (and key (list :keys (key-description key)))))))
-      (list "Views"
-            (tree "Call tree" nil)
-            (tree "Inverted call tree" t)
-            (item "Flame graph" 'eprof-flame-graph
-                  (eq eprof--view 'flamegraph))
-            (item "Function list" 'eprof-function-list
-                  (memq eprof--view '(table callers callees)))
-            (item "Stack chart" 'eprof-stack-chart
-                  (eq eprof--view 'stack-chart) timed)
-            (item "Marker chart" 'eprof-marker-chart
-                  (eq eprof--view 'marker-chart))
-            (item "Marker table" 'eprof-marker-table
-                  (eq eprof--view 'marker-table))
-            "--"
-            (vector "Timeline" 'eprof-timeline
-                    :style 'toggle
-                    :selected (and (eprof--part-window state 'timeline) t)
-                    :active (and timed t))
-            (vector "Full frame" 'eprof-toggle-full-frame
-                    :style 'toggle
-                    :selected (and (eprof--full-frame-p state) t))))))
+      `("Views"
+        ,(tree "Call tree" nil)
+        ,(tree "Inverted call tree" t)
+        ,@(cl-loop for entry in (cdr eprof--views)
+                   for (_ command _ . properties) = entry
+                   collect (item (eprof--menu-text entry) command
+                                 (memq eprof--view
+                                       (plist-get properties :views))
+                                 (or timed
+                                     (not (plist-get properties :timed)))))
+        "--"
+        ,(vector "Timeline" 'eprof-timeline
+                 :style 'toggle
+                 :selected (and (eprof--part-window state 'timeline) t)
+                 :active (and timed t))
+        ,(vector "Full frame" 'eprof-toggle-full-frame
+                 :style 'toggle
+                 :selected (and (eprof--full-frame-p state) t))))))
 
 (defun eprof--show-tree (inverted)
   "Show the call tree, INVERTED or not."
@@ -2774,16 +2882,21 @@ Lisp, can do this."
             "hide")
           (eprof--menu-hideable)))
 
-(defun eprof--menu-option (text predicate)
-  "Return a function that describes an option as TEXT and its value.
-PREDICATE is called in the buffer of the view to find the value."
-  (lambda ()
-    (let ((on (with-current-buffer (eprof--menu-buffer)
-                (funcall predicate))))
-      (concat (format "%-38s" text)
-              (propertize (if on "[on]" "[off]")
-                          'face (if on 'transient-value
-                                  'transient-inactive-value))))))
+(defun eprof--menu-option (entry)
+  "Return the suffix of ENTRY, an option, for `transient-define-prefix'.
+ENTRY is from a table of commands.  Its description says whether it is on
+in the view that the menu was opened from."
+  (pcase-let ((`(,key ,command ,text . ,properties) entry))
+    (list key command
+          :description
+          (lambda ()
+            (let ((on (with-current-buffer (eprof--menu-buffer)
+                        (eval (plist-get properties :selected) t))))
+              (concat (format "%-38s" text)
+                      (propertize (if on "[on]" "[off]")
+                                  'face (if on 'transient-value
+                                          'transient-inactive-value)))))
+          :transient t)))
 
 (defun eprof--define-menus ()
   "Define the transient menus, unless they are."
@@ -2795,17 +2908,10 @@ PREDICATE is called in the buffer of the view to find the value."
           "Transform the stacks shown by the profile views."
           [["Focus and merge"
             :if-not eprof--menu-marker-p
-            ("f" "focus function" eprof-focus-function)
-            ("F" "focus call node" eprof-focus-subtree)
-            ("m" "merge function" eprof-merge-function)
-            ("M" "merge call node" eprof-merge-call-node)]
+            ,@(eprof--menu-suffixes eprof--focus-transforms)]
            ["Drop and collapse"
             :if-not eprof--menu-marker-p
-            ("d" "drop samples with function" eprof-drop-function)
-            ("c" "collapse subtree" eprof-collapse-function-subtree)
-            ("r" "collapse recursion" eprof-collapse-recursion)
-            ("R" "collapse direct recursion" eprof-collapse-direct-recursion)
-            ("C" "collapse group" eprof-collapse-group)]
+            ,@(eprof--menu-suffixes eprof--drop-transforms)]
            ["Markers"
             :if eprof--menu-marker-p
             ("k" eprof-marker-keep-samples
@@ -2813,35 +2919,12 @@ PREDICATE is called in the buffer of the view to find the value."
         (transient-define-prefix eprof--export-menu ()
           "Save the profile, or open it in other programs."
           ["Export"
-           ("e" "to a file..." eprof-export)
-           ("f" "open in Firefox Profiler" eprof-firefox-profiler)
-           ("s" "open in speedscope" eprof-speedscope)])
+           ,@(eprof--menu-suffixes eprof--exports)])
         (transient-define-prefix eprof--display-menu ()
           "Change how profiles are displayed."
           ["Display"
-           ,@(cl-loop
-              for (key command text predicate)
-              in `(("z" eprof-toggle-full-frame "full frame"
-                    ,(lambda () (eprof--full-frame-p (eprof--state))))
-                   ("|" eprof-toggle-callers-callees-graphs
-                    "callers and callees as flame graphs"
-                    eprof--side-graphs-p)
-                   ("e" eprof-toggle-chart-markers
-                    "markers above the stack chart"
-                    ,(lambda () eprof-chart-markers))
-                   ("i" eprof-flame-graph-toggle-orientation
-                    "flame graph bottom-up"
-                    ,(lambda () (eq eprof-flame-graph-orientation
-                                    'bottom-up)))
-                   ("l" eprof-toggle-downcase-names "lower-case names"
-                    ,(lambda () eprof-downcase-names))
-                   ("h" eprof-toggle-highlight-line "highlight line"
-                    ,(lambda () eprof-highlight-line))
-                   ("s" eprof-toggle-stripes "stripes"
-                    ,(lambda () eprof-stripes)))
-              collect (list key command
-                            :description (eprof--menu-option text predicate)
-                            :transient t))
+           ,@(mapcar #'eprof--menu-option
+                     (cons eprof--full-frame-option eprof--display-options))
            ("C" "customize..." eprof-customize)])
         (transient-define-prefix eprof--timeline-menu ()
           "Commands of the timeline."
@@ -2856,12 +2939,7 @@ PREDICATE is called in the buffer of the view to find the value."
             ("SPC" "this one or all" eprof-timeline-select-thread)
             ("t" "choose..." eprof-select-thread)]]
           [["Views"
-            ("1" "call tree" eprof-timeline-run-in-view)
-            ("2" "flame graph" eprof-timeline-run-in-view)
-            ("3" "function list" eprof-timeline-run-in-view)
-            ("4" "stack chart" eprof-timeline-run-in-view)
-            ("5" "marker chart" eprof-timeline-run-in-view)
-            ("6" "marker table" eprof-timeline-run-in-view)
+            ,@(eprof--menu-suffixes eprof--views 'eprof-timeline-run-in-view)
             ("o" "go to view" eprof-other-view)
             ("0" "hide timeline" eprof-timeline)]
            ["Samples"
@@ -2881,12 +2959,7 @@ PREDICATE is called in the buffer of the view to find the value."
         (transient-define-prefix eprof--menu ()
           "Commands of the profile views."
           [["Views"
-            ("1" "call tree" eprof-call-tree)
-            ("2" "flame graph" eprof-flame-graph)
-            ("3" "function list" eprof-function-list)
-            ("4" "stack chart" eprof-stack-chart)
-            ("5" "marker chart" eprof-marker-chart)
-            ("6" "marker table" eprof-marker-table)
+            ,@(eprof--menu-suffixes eprof--views)
             ("0" "timeline" eprof-timeline)]
            ["Samples"
             ("/" "filter..." eprof-filter)
@@ -2901,11 +2974,7 @@ PREDICATE is called in the buffer of the view to find the value."
            ["Function at point"
             :if-not eprof--menu-marker-p
             ("x" "transform..." eprof--transform-menu)
-            ("=" "describe" eprof-describe-function)
-            ("S" "callers and callees" eprof-callers-and-callees)
-            ("v" "source" eprof-view-source)
-            ("D" "disassemble" eprof-disassemble)
-            ("w" "copy name" eprof-copy-function-name)]]
+            ,@(eprof--menu-suffixes eprof--function-commands)]]
           [["Call tree"
             :if eprof--menu-tree-p
             ("TAB" "expand or collapse" eprof-tree-toggle)
@@ -3020,36 +3089,21 @@ l lower case, h highlight, s stripes; C customize"))
 
 (defvar eprof-export-map
   (let ((map (make-sparse-keymap)))
-    (define-key map "e" 'eprof-export)
-    (define-key map "f" 'eprof-firefox-profiler)
-    (define-key map "s" 'eprof-speedscope)
+    (eprof--define-keys map eprof--exports)
     map)
   "Keymap of the ways to export a profile.")
 
 (defvar eprof-display-map
   (let ((map (make-sparse-keymap)))
-    (define-key map "z" 'eprof-toggle-full-frame)
-    (define-key map "|" 'eprof-toggle-callers-callees-graphs)
-    (define-key map "e" 'eprof-toggle-chart-markers)
-    (define-key map "i" 'eprof-flame-graph-toggle-orientation)
-    (define-key map "l" 'eprof-toggle-downcase-names)
-    (define-key map "h" 'eprof-toggle-highlight-line)
-    (define-key map "s" 'eprof-toggle-stripes)
+    (eprof--define-keys map (cons eprof--full-frame-option
+                                  eprof--display-options))
     (define-key map "C" 'eprof-customize)
     map)
   "Keymap of the display options.")
 
 (defvar eprof-transform-map
   (let ((map (make-sparse-keymap)))
-    (define-key map "f" 'eprof-focus-function)
-    (define-key map "F" 'eprof-focus-subtree)
-    (define-key map "m" 'eprof-merge-function)
-    (define-key map "M" 'eprof-merge-call-node)
-    (define-key map "d" 'eprof-drop-function)
-    (define-key map "c" 'eprof-collapse-function-subtree)
-    (define-key map "r" 'eprof-collapse-recursion)
-    (define-key map "R" 'eprof-collapse-direct-recursion)
-    (define-key map "C" 'eprof-collapse-group)
+    (eprof--define-keys map eprof--transforms)
     (define-key map (kbd "DEL") 'eprof-pop-transform)
     (define-key map "b" 'eprof-pop-to-transform)
     map)
@@ -3075,12 +3129,7 @@ l lower case, h highlight, s stripes; C customize"))
     (define-key map [deletechar] 'eprof-pop-transform)
     (define-key map "l" 'eprof-timeline-zoom-out)
     (define-key map "B" 'eprof-pop-to-transform)
-    (define-key map "1" 'eprof-call-tree)
-    (define-key map "2" 'eprof-flame-graph)
-    (define-key map "3" 'eprof-function-list)
-    (define-key map "4" 'eprof-stack-chart)
-    (define-key map "5" 'eprof-marker-chart)
-    (define-key map "6" 'eprof-marker-table)
+    (eprof--define-keys map eprof--views)
     (define-key map "0" 'eprof-timeline)
     (define-key map "e" 'eprof-toggle-chart-markers)
     (define-key map "o" 'eprof-other-view)
@@ -3089,22 +3138,16 @@ l lower case, h highlight, s stripes; C customize"))
     (define-key map "E" 'eprof-export-menu)
     (define-key map "," 'eprof-display-menu)
     (define-key map "L" 'eprof-find-file)
-    (define-key map "=" 'eprof-describe-function)
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
     (define-key map "t" 'eprof-select-thread)
     (define-key map "H" 'eprof-toggle-hidden-frames)
-    (define-key map "S" 'eprof-callers-and-callees)
-    (define-key map "w" 'eprof-copy-function-name)
-    (define-key map "v" 'eprof-view-source)
     (define-key map (kbd "M-.") 'eprof-view-source)
-    (define-key map "D" 'eprof-disassemble)
     (define-key map "G" 'eprof-reload)
     (define-key map "q" 'eprof-quit)
     (define-key map "h" 'describe-mode)
-    ;; The transforms, on the Firefox Profiler's keys.
-    (cl-loop for key in '("f" "F" "m" "M" "d" "c" "r" "R" "C")
-             do (define-key map key (lookup-key eprof-transform-map key)))
+    (eprof--define-keys map eprof--function-commands)
+    (eprof--define-keys map eprof--transforms)
     map)
   "Keys shared by every profile view, flame graphs and stack charts included.
 In flame graphs, they take precedence over `eprof-flamegraph-mode''s:
@@ -4834,7 +4877,8 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "0" 'eprof-timeline)
     (define-key map "o" 'eprof-other-view)
     (define-key map "?" 'eprof-timeline-menu)
-    (dolist (key '("1" "2" "3" "4" "5" "6" "e" "z" "|" "," "E" "L" "G" "B" "q"))
+    (eprof--define-keys map eprof--views 'eprof-timeline-run-in-view)
+    (dolist (key '("e" "z" "|" "," "E" "L" "G" "B" "q"))
       (define-key map key 'eprof-timeline-run-in-view))
     map)
   "Keymap of `eprof-timeline-mode'.")
@@ -6499,6 +6543,10 @@ This is for `eprof-flamegraph-draw-hook'."
 
 (defvar eprof-marker-mode-map
   (let ((map (make-sparse-keymap)))
+    ;; There are only markers here, not functions.
+    (eprof--define-keys map eprof--transforms 'undefined)
+    (eprof--define-keys map eprof--function-commands 'undefined)
+    (define-key map (kbd "M-.") 'undefined)
     (define-key map (kbd "RET") 'eprof-marker-zoom)
     (define-key map [double-mouse-1] 'eprof-marker-mouse-zoom)
     (define-key map [mouse-2] 'eprof-marker-mouse-zoom)
@@ -6513,10 +6561,6 @@ This is for `eprof-flamegraph-draw-hook'."
     (define-key map "k" 'eprof-marker-keep-samples)
     (define-key map "w" 'eprof-marker-copy-description)
     (define-key map [mouse-3] 'eprof-marker-context-menu)
-    ;; There are only markers here, not functions.
-    (dolist (key '("f" "F" "m" "M" "d" "c" "r" "R" "C" "=" "S" "v" "D"))
-      (define-key map key 'undefined))
-    (define-key map (kbd "M-.") 'undefined)
     map)
   "Keys shared by the marker chart and the marker table.")
 
@@ -7042,38 +7086,9 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 (defun eprof--menu-transforms-p ()
   (and eprof--state (eprof-state-transforms eprof--state) t))
 
-(defconst eprof--menu-views
-  '(["Call tree" eprof-call-tree]
-    ["Flame graph" eprof-flame-graph]
-    ["Function list" eprof-function-list]
-    ["Stack chart" eprof-stack-chart]
-    ["Marker chart" eprof-marker-chart]
-    ["Marker table" eprof-marker-table])
-  "The views, in the Profile menu.")
-
-(defconst eprof--menu-full-frame
-  ["Full frame" eprof-toggle-full-frame
-   :style toggle
-   :selected (and eprof--state
-                  (eprof--full-frame-p eprof--state))]
-  "The full frame option, in the Profile menu.")
-
 (defconst eprof--menu-display
-  '("Display"
-    ["Flame graph bottom-up" eprof-flame-graph-toggle-orientation
-     :style toggle
-     :selected (eq eprof-flame-graph-orientation 'bottom-up)]
-    ["Callers and callees as flame graphs" eprof-toggle-callers-callees-graphs
-     :style toggle
-     :selected (eprof--side-graphs-p)]
-    ["Markers above the stack chart" eprof-toggle-chart-markers
-     :style toggle :selected eprof-chart-markers]
-    ["Lower-case names" eprof-toggle-downcase-names
-     :style toggle :selected eprof-downcase-names]
-    ["Highlight line" eprof-toggle-highlight-line
-     :style toggle :selected eprof-highlight-line]
-    ["Stripes" eprof-toggle-stripes
-     :style toggle :selected eprof-stripes]
+  `("Display"
+    ,@(eprof--menu-items eprof--display-options)
     "--"
     ["Customize..." eprof-customize])
   "The Display submenu of the Profile menu.")
@@ -7093,19 +7108,16 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
   "The option to hide frames, in the Profile menu.")
 
 (defconst eprof--menu-profile
-  '(["Fetch again" eprof-reload]
+  `(["Fetch again" eprof-reload]
     ["Load..." eprof-find-file]
-    ("Export"
-     ["To a file..." eprof-export]
-     ["Open in Firefox Profiler" eprof-firefox-profiler]
-     ["Open in speedscope" eprof-speedscope]))
+    ("Export" ,@(eprof--menu-items eprof--exports)))
   "The commands about the whole profile, in the Profile menu.")
 
 (easy-menu-define eprof-view-menu
   (list eprof-view-mode-map eprof-graph-mode-map)
   "Menu of the profile views."
   `("Profile"
-    ,@eprof--menu-views
+    ,@(eprof--menu-items eprof--views)
     ["Timeline" eprof-timeline
      :style toggle
      :selected eprof-show-timeline
@@ -7114,27 +7126,12 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ["Go to timeline" eprof-other-view
      :active (and eprof--state
                   (eprof--times-known-p (eprof--profile)))]
-    ,eprof--menu-full-frame
+    ,@(eprof--menu-items (list eprof--full-frame-option))
     "--"
     ("Transform"
-     ["Focus on function" eprof-focus-function
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Focus on call node" eprof-focus-subtree
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Merge function" eprof-merge-function
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Merge call node" eprof-merge-call-node
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Drop samples with function" eprof-drop-function
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Collapse function's subtree" eprof-collapse-function-subtree
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Collapse recursion" eprof-collapse-recursion
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Collapse direct recursion" eprof-collapse-direct-recursion
-      :active (not (derived-mode-p 'eprof-marker-mode))]
-     ["Collapse group" eprof-collapse-group
-      :active (not (derived-mode-p 'eprof-marker-mode))]
+     ,@(eprof--menu-items
+        eprof--transforms
+        :active '(not (derived-mode-p 'eprof-marker-mode)))
      "--"
      ["Keep samples inside markers" eprof-marker-keep-samples
       :active (derived-mode-p 'eprof-marker-mode)])
@@ -7150,16 +7147,9 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
     ["Thread..." eprof-select-thread]
     ,eprof--menu-hide-frames
     "--"
-    ["Describe function" eprof-describe-function
-     :active (not (derived-mode-p 'eprof-marker-mode))]
-    ["Callers and callees" eprof-callers-and-callees
-     :active (not (derived-mode-p 'eprof-marker-mode))]
-    ["Source" eprof-view-source
-     :active (not (derived-mode-p 'eprof-marker-mode))]
-    ["Disassemble" eprof-disassemble
-     :active (not (derived-mode-p 'eprof-marker-mode))]
-    ["Copy name" eprof-copy-function-name
-     :active (not (derived-mode-p 'eprof-marker-mode))]
+    ,@(eprof--menu-items
+       eprof--function-commands
+       :active '(not (derived-mode-p 'eprof-marker-mode)))
     "--"
     ("Call tree"
      :visible (derived-mode-p 'eprof-tree-mode)
@@ -7223,10 +7213,11 @@ menu cannot find it, as the key runs `eprof-timeline-run-in-view'."
 (easy-menu-define eprof--timeline-menu-bar eprof-timeline-mode-map
   "Menu of the timeline."
   `("Profile"
-    ,@(eprof--menu-in-view eprof--menu-views)
+    ,@(eprof--menu-in-view (eprof--menu-items eprof--views))
     ["Hide timeline" eprof-timeline]
     ["Go to view" eprof-other-view]
-    ,(eprof--menu-in-view eprof--menu-full-frame)
+    ,@(eprof--menu-in-view
+       (eprof--menu-items (list eprof--full-frame-option)))
     "--"
     ["Start selecting" eprof-timeline-mark]
     ["Zoom into selection" eprof-timeline-zoom]

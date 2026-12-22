@@ -561,7 +561,10 @@ Then the main thread is the one that says so, whatever its name."
       (setf (eprof-state-hide eprof--state) t)
       (should (equal (eprof--menu-hide-text) "show Swank frames"))
       (let ((eprof-stripes t)
-            (text (eprof--menu-option "stripes" (lambda () eprof-stripes))))
+            (text (plist-get
+                   (cddr (eprof--menu-option
+                          (assoc "s" eprof--display-options)))
+                   :description)))
         (should (string-match-p "stripes +\\[on\\]" (funcall text)))
         (setq eprof-stripes nil)
         (should (string-match-p "stripes +\\[off\\]" (funcall text)))))))
