@@ -4153,28 +4153,140 @@ The stack chart always shows a single one, even if none was selected."
   "Return how many characters fit in a line of WINDOW."
   (window-max-chars-per-line window))
 
+(defun eprof--strip-names-width (profile)
+  "Return the width of the names of PROFILE's threads and counters."
+  (min 20 (1+ (apply #'max 0
+                     (mapcar #'string-width
+                             (append (eprof-profile-threads profile)
+                                     (mapcar (lambda (counter)
+                                               (eprof--counter-label profile
+                                                                     counter))
+                                             (eprof-profile-counters
+                                              profile))))))))
+
+(defun eprof--strip-name (name face)
+  "Return NAME, with FACE, as the start of a line of the timeline."
+  (let ((width eprof--strip-label-width))
+    (propertize (truncate-string-to-width
+                 (concat (truncate-string-to-width name (1- width) nil nil "…")
+                         " ")
+                 width nil ?\s)
+                'face face)))
+
+(defun eprof--strip-thread-bars (life usage paused range face)
+  "Return the bars of a thread's CPU USAGE in each slice of RANGE.
+LIFE is when it existed, or nil if unknown.  PAUSED is the share of each
+slice that GCs took: see `eprof--paused-shares'.  FACE is the bars'."
+  (cl-loop
+   with slice = (/ (- (cdr range) (car range)) (float eprof--strip-columns))
+   for share across usage
+   for time from (car range) by slice
+   for paused across paused
+   for gc = (and (>= paused eprof--strip-gc-share) '(eprof-gc-face))
+   concat
+   (cond ((>= share 0.01)
+          (propertize (string (aref eprof--strip-bars
+                                    (max 1 (round (* 7 share)))))
+                      'face (cons face gc)))
+         (gc (propertize " " 'face gc))
+         ((and life (or (<= (+ time slice) (car life))
+                        (>= time (cdr life))))
+          (propertize " " 'face 'eprof-timeline-absent))
+         (t " "))))
+
+(defun eprof--strip-insert-thread (state thread range paused)
+  "Insert the line of THREAD in the timeline of STATE, which shows RANGE.
+PAUSED is as for `eprof--strip-thread-bars'."
+  (let* ((profile (eprof-state-profile state))
+         (selected (eprof--strip-thread state))
+         (shown (or (null selected) (eql selected thread)))
+         (from (1+ (point))))
+    (insert "\n"
+            (eprof--strip-name (aref (eprof-profile-threads profile) thread)
+                               (cond ((eql selected thread) 'bold)
+                                     ((not shown) 'shadow)))
+            (eprof--strip-thread-bars
+             (eprof--thread-lifetime profile thread)
+             (aref (cdr eprof--strip-usage) thread)
+             paused range
+             (if shown 'eprof-timeline-face 'shadow)))
+    (add-text-properties
+     from (point)
+     (list 'eprof-thread thread
+           'help-echo (format "%s\n\n\
+mouse-1: on the name, show only this thread\n\
+mouse-1: on a time, show what was running\n\
+drag mouse-1: select a time range"
+                              (eprof--thread-description profile thread))))))
+
+(defun eprof--strip-counter-bar (value scale level)
+  "Return the index in `eprof--strip-bars' of VALUE, or nil for no bar.
+SCALE is as `eprof--counter-scale' returns it.  LEVEL says whether the
+counter is a level: as in the Firefox Profiler, those are drawn from the
+least one shown."
+  (let ((span (- (cdr scale) (car scale))))
+    ;; Halves up, whatever the rounding errors.
+    (cl-flet ((bar (highest value)
+                (floor (+ 0.5 1e-9 (/ (* highest value) span)))))
+      (cond ((null value) nil)
+            (level (if (> span 0)
+                       (1+ (bar 6.0 (- value (car scale))))
+                     4))
+            ((and (> value 0) (> span 0))
+             (max 1 (bar 7.0 value)))))))
+
+(defun eprof--strip-insert-counter (profile index range)
+  "Insert the line of PROFILE's counter INDEX in the timeline, over RANGE."
+  (let* ((counter (aref (eprof-profile-counters profile) index))
+         (values (eprof--counter-slices counter range eprof--strip-columns
+                                        (eprof--counter-interval profile)))
+         (scale (eprof--counter-scale counter values))
+         (level (eq (eprof-counter-kind counter) :accumulated))
+         (color (eprof-counter-color counter))
+         (face (if (and (stringp color) (color-defined-p color))
+                   (list :foreground color)
+                 'eprof-counter-face))
+         (from (1+ (point))))
+    (insert "\n"
+            (eprof--strip-name (eprof--counter-label profile counter) 'italic)
+            (mapconcat (lambda (value)
+                         (let ((bar (eprof--strip-counter-bar value scale
+                                                              level)))
+                           (if bar
+                               (propertize (string (aref eprof--strip-bars bar))
+                                           'face face)
+                             " ")))
+                       values ""))
+    (add-text-properties from (point)
+                         (list 'eprof-counter index
+                               'help-echo #'eprof--strip-counter-echo))))
+
+(defun eprof--strip-insert (state range)
+  "Insert the timeline of STATE, which shows RANGE, in the current buffer."
+  (let ((profile (eprof-state-profile state)))
+    (insert (propertize (concat (make-string eprof--strip-label-width ?\s)
+                                (eprof--strip-ruler profile range
+                                                    eprof--strip-columns))
+                        'face 'shadow))
+    (cl-loop with paused = (eprof--paused-shares profile range
+                                                 eprof--strip-columns)
+             for thread in (eprof--strip-threads profile)
+             do (eprof--strip-insert-thread state thread range paused))
+    (dotimes (index (length (eprof-profile-counters profile)))
+      (eprof--strip-insert-counter profile index range))))
+
 (defun eprof--strip-refresh ()
   "Redraw the timeline in the current buffer."
   (let* ((state (eprof--state))
          (profile (eprof-state-profile state))
          (range (eprof--strip-shown-range))
-         (names (eprof-profile-threads profile))
          (window (get-buffer-window nil t))
-         (label-width (min 20 (1+ (max (cl-loop for name across names
-                                                maximize (string-width name))
-                                       (cl-loop for counter across
-                                                (eprof-profile-counters profile)
-                                                maximize (string-width
-                                                          (eprof--counter-label
-                                                           profile counter))
-                                                into most
-                                                finally return (or most 0))))))
+         (label-width (eprof--strip-names-width profile))
          (columns (max 10 (- (if window
                                  (eprof--window-columns window)
                                80)
                              label-width 1)))
          (key (list profile range columns))
-         (selected (eprof--strip-thread state))
          (line (line-number-at-pos))
          (column (current-column))
          (new (= (buffer-size) 0))
@@ -4187,101 +4299,7 @@ The stack chart always shows a single one, even if none was selected."
     (setq eprof--strip-columns columns
           eprof--strip-label-width label-width)
     (erase-buffer)
-    (insert (propertize (concat (make-string label-width ?\s)
-                                (eprof--strip-ruler profile range columns))
-                        'face 'shadow))
-    (cl-loop
-     with paused = (eprof--paused-shares profile range columns)
-     for thread in (eprof--strip-threads profile) do
-      (let ((shown (or (null selected) (eql selected thread)))
-            (from (1+ (point))))
-        (insert "\n"
-                (propertize (truncate-string-to-width
-                             (concat (truncate-string-to-width
-                                      (aref names thread) (1- label-width)
-                                      nil nil "…")
-                                     " ")
-                             label-width nil ?\s)
-                            'face (cond ((eql selected thread) 'bold)
-                                        ((not shown) 'shadow)))
-                (cl-loop
-                 with life = (eprof--thread-lifetime profile thread)
-                 with slice = (/ (- (cdr range) (car range)) (float columns))
-                 for share across (aref (cdr eprof--strip-usage) thread)
-                 for time from (car range) by slice
-                 for paused across paused
-                 for gc = (and (>= paused eprof--strip-gc-share)
-                               '(eprof-gc-face))
-                 concat
-                 (cond ((>= share 0.01)
-                        (propertize
-                         (string (aref eprof--strip-bars
-                                       (max 1 (round (* 7 share)))))
-                         'face (cons (if shown 'eprof-timeline-face
-                                       'shadow)
-                                     gc)))
-                       (gc (propertize " " 'face gc))
-                       ((and life (or (<= (+ time slice) (car life))
-                                      (>= time (cdr life))))
-                        (propertize " " 'face 'eprof-timeline-absent))
-                       (t " "))))
-        (add-text-properties
-         from (point)
-         (list 'eprof-thread thread
-               'help-echo (format "%s\n\n\
-mouse-1: on the name, show only this thread\n\
-mouse-1: on a time, show what was running\n\
-drag mouse-1: select a time range"
-                                  (eprof--thread-description profile
-                                                             thread))))))
-    (cl-loop
-     with interval = (eprof--counter-interval profile)
-     for counter across (eprof-profile-counters profile)
-     for index from 0
-     do (let* ((values (eprof--counter-slices counter range columns
-                                              interval))
-               (scale (eprof--counter-scale counter values))
-               (span (- (cdr scale) (car scale)))
-               (level (eq (eprof-counter-kind counter) :accumulated))
-               (color (eprof-counter-color counter))
-               (face (if (and (stringp color) (color-defined-p color))
-                         (list :foreground color)
-                       'eprof-counter-face))
-               (from (1+ (point))))
-          (insert "\n"
-                  (propertize (truncate-string-to-width
-                               (concat (truncate-string-to-width
-                                        (eprof--counter-label profile counter)
-                                        (1- label-width) nil nil "…")
-                                       " ")
-                               label-width nil ?\s)
-                              'face 'italic)
-                  (cl-loop
-                   for value across values
-                   concat
-                   (let ((bar (cond ((null value) nil)
-                                    ;; As in the Firefox Profiler, a level
-                                    ;; is drawn from the least shown.
-                                    ;; Halves up, whatever the rounding
-                                    ;; errors.
-                                    (level (if (> span 0)
-                                               (1+ (floor
-                                                    (+ 0.5 1e-9
-                                                       (/ (* 6.0 (- value
-                                                                    (car scale)))
-                                                          span))))
-                                             4))
-                                    ((and (> value 0) (> span 0))
-                                     (max 1 (floor (+ 0.5 1e-9
-                                                      (/ (* 7.0 value)
-                                                         span))))))))
-                     (if bar
-                         (propertize (string (aref eprof--strip-bars bar))
-                                     'face face)
-                       " "))))
-          (add-text-properties from (point)
-                               (list 'eprof-counter index
-                                     'help-echo #'eprof--strip-counter-echo))))
+    (eprof--strip-insert state range)
     (goto-char (point-min))
     (forward-line (if new 1 (1- line)))
     (move-to-column (if new label-width column))
