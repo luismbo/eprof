@@ -250,7 +250,7 @@ Show only the samples whose stack has a function matching a string
 Highlight matching functions: the call tree expands to show them, the
 flame graph greys out other frames and the function table lists only
 them.
-@kbditem{T, eprof-select-thread}
+@kbditem{t, eprof-select-thread}
 Show the samples of one thread, or of all of them.
 @kbditem{H, eprof-toggle-hidden-frames}
 Hide or show the frames that the profile can hide, such as those of the
@@ -352,7 +352,7 @@ frame at the bottom, as classic flame graphs do) or top-down (as the
 Firefox Profiler does).  They are redrawn when their window changes
 width.  The graphs of callers and callees zoom instead: @kbd{RET} or
 @kbd{mouse-1} zooms into a frame, @kbd{u} or @kbd{^} zooms out,
-@kbd{t} resets the zoom, and @kbd{[} and @kbd{]} go back
+@kbd{U} resets the zoom, and @kbd{[} and @kbd{]} go back
 and forward through zooms.
 
 In the call tree, @kbd{TAB} or @kbd{RET} expands or collapses a node,

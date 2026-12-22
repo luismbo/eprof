@@ -27,7 +27,7 @@
 ;; - In the stack chart, `4', follow the "main" thread's phases: "warm up",
 ;;   "crunch numbers", "hash and recurse" and so on are markers.
 ;; - The demo starts with the "main" thread: choose another, or all of them,
-;;   with `T'.
+;;   with `t'.
 ;; - In the timeline, select the time that "server" works on one request,
 ;;   and see what it did in the call tree.  It mostly sleeps.
 ;; - Below the threads, the timeline shows the memory in use, which grows

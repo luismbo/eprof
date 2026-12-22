@@ -2846,7 +2846,7 @@ PREDICATE is called in the buffer of the view to find the value."
             ("c" "clear" eprof-timeline-cancel)]
            ["Threads"
             ("SPC" "this one or all" eprof-timeline-select-thread)
-            ("T" "choose..." eprof-select-thread)]]
+            ("t" "choose..." eprof-select-thread)]]
           [["Views"
             ("1" "call tree" eprof-timeline-run-in-view)
             ("2" "flame graph" eprof-timeline-run-in-view)
@@ -2883,7 +2883,7 @@ PREDICATE is called in the buffer of the view to find the value."
            ["Samples"
             ("/" "filter..." eprof-filter)
             ("s" "search..." eprof-search)
-            ("T" "thread..." eprof-select-thread)
+            ("t" "thread..." eprof-select-thread)
             ("H" eprof-toggle-hidden-frames
              :if eprof--menu-hideable
              :description eprof--menu-hide-text)
@@ -2920,7 +2920,7 @@ PREDICATE is called in the buffer of the view to find the value."
                   "focus on call node")))
             ("u" "zoom out" eprof-flamegraph-zoom-out
              :if eprof--menu-graph-zooms-p)
-            ("t" "reset zoom" eprof-flamegraph-zoom-reset
+            ("U" "reset zoom" eprof-flamegraph-zoom-reset
              :if eprof--menu-graph-zooms-p)
             ("i" "flip" eprof-flame-graph-toggle-orientation
              :if ,(lambda () (eprof--menu-view-p 'flamegraph)))]
@@ -3084,7 +3084,7 @@ l lower case, h highlight, s stripes; C customize"))
     (define-key map "=" 'eprof-describe-function)
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
-    (define-key map "T" 'eprof-select-thread)
+    (define-key map "t" 'eprof-select-thread)
     (define-key map "H" 'eprof-toggle-hidden-frames)
     (define-key map "S" 'eprof-callers-and-callees)
     (define-key map "w" 'eprof-copy-function-name)
@@ -3787,7 +3787,7 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
                      ("]" . eprof-flamegraph-forward)
                      ("^" . eprof-flamegraph-zoom-out)
                      ("u" . eprof-flamegraph-zoom-out)
-                     ("t" . eprof-flamegraph-zoom-reset)))
+                     ("U" . eprof-flamegraph-zoom-reset)))
       (define-key map key `(menu-item "" ,command
                                       :filter eprof--graph-zoom-filter)))
     (define-key map "i" 'eprof-flame-graph-toggle-orientation)
@@ -3807,7 +3807,7 @@ it, a transform that \\[eprof-pop-transform] undoes.  \\`n' and \\`p' move
 between frames.
 
 In the graphs of callers and callees, \\`RET' or \\`mouse-1' zooms into a
-frame, \\`u' or \\`^' zooms out, \\`t' resets the zoom, and \\`['
+frame, \\`u' or \\`^' zooms out, \\`U' resets the zoom, and \\`['
 and \\`]' go back and forward through zooms.
 
 \\{eprof-graph-mode-map}"
@@ -4825,7 +4825,7 @@ It is 1.0 for a whole CPU.  If THREAD is nil, add up every thread's."
     (define-key map "p" 'eprof-timeline-previous-line)
     (define-key map [remap next-line] 'eprof-timeline-next-line)
     (define-key map [remap previous-line] 'eprof-timeline-previous-line)
-    (define-key map "T" 'eprof-select-thread)
+    (define-key map "t" 'eprof-select-thread)
     (define-key map "/" 'eprof-filter)
     (define-key map "s" 'eprof-search)
     (define-key map "H" 'eprof-toggle-hidden-frames)
