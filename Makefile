@@ -1,7 +1,7 @@
 EMACS ?= emacs
 # Before Emacs 30, this needs to have -L and the directory of compat.
 LOAD_PATH ?=
-ELS = eprof-flamegraph.el eprof.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
+ELS = eprof-flamegraph.el eprof.el eprof-export.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
 	eprof-folded.el eprof-perf.el eprof-import.el eprof-firefox.el \
 	eprof-speedscope.el eprof-chrome.el eprof-file.el
 ELCS = $(ELS:.el=.elc)
@@ -58,7 +58,9 @@ demo: compile
 
 eprof-emacs-demo.elc: eprof-emacs.elc
 
-eprof-demo.elc eprof-import.elc: eprof.elc
+eprof-demo.elc eprof-export.elc eprof-import.elc: eprof.elc
+
+eprof-firefox.elc eprof-file.elc: eprof-export.elc
 
 eprof-emacs.elc eprof-folded.elc eprof-perf.elc eprof-firefox.elc \
 eprof-speedscope.elc eprof-chrome.elc eprof-file.elc: eprof-import.elc

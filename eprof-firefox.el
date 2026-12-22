@@ -45,6 +45,7 @@
 
 (require 'cl-lib)
 (require 'eprof)
+(require 'eprof-export)
 (require 'eprof-import)
 
 (defconst eprof-firefox--version 79

@@ -1,5 +1,6 @@
 ;;; eprof-tests.el --- Tests of eprof -*- lexical-binding: t; -*-
 (require 'eprof)
+(require 'eprof-export)
 
 (defun eprof-tests--enlarge-frame ()
   "Make room for windows in batch mode, whose frame is tiny before Emacs 28."
