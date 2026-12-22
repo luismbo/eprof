@@ -1880,9 +1880,27 @@ Its menu is its own."
       (save-window-excursion
         (unwind-protect
             (progn
-              ;; Toggle it in a view.
-              (setup)
-              (eprof--show 'tree state)
+              ;; Toggle it in a view.  Opening a profile tells how, once,
+              ;; if there are other windows.
+              (cl-letf* ((hints 0)
+                         ((symbol-function 'message)
+                          (lambda (format &rest args)
+                            (when (and format
+                                       (string-match-p
+                                        "\\`z gives the profile"
+                                        (apply #'format format args)))
+                              (cl-incf hints)))))
+                (setup)
+                (let ((eprof-full-frame t))
+                  (eprof--show 'tree (eprof-tests--timed-state)))
+                (should (= hints 0))
+                (eprof-tests--kill-buffers)
+                (setup)
+                (eprof--show 'tree state)
+                (should (= hints 1))
+                (eprof--show 'table state)
+                (eprof--show 'tree state)
+                (should (= hints 1)))
               (let ((before (windows)))
                 (should (= (length before) 2))
                 (should (member "<>" before))

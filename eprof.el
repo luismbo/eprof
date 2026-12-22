@@ -1685,8 +1685,11 @@ transforms changed in between."
   "Show STATE's profile in VIEW, in its main buffer, and return the buffer.
 From one of STATE's buffers, use the window of the main buffer, after
 removing the buffers of callers and callees; from elsewhere, pop to
-the main buffer."
-  (let* ((buffer (eprof--state-buffer state))
+the main buffer.  The first time, tell how to fill the frame with it."
+  (let* ((old (get-buffer (eprof--buffer-name state)))
+         (new (not (and old (eq (buffer-local-value 'eprof--state old)
+                                state))))
+         (buffer (eprof--state-buffer state))
          (here (and eprof--view (eq eprof--state state)))
          (window (get-buffer-window buffer))
          (layout (eprof--window-layout state)))
@@ -1709,6 +1712,10 @@ the main buffer."
       (eprof--refresh))
     (eprof--strip-show state)
     (setq eprof--last-state state)
+    (when (and new (eprof--other-windows state))
+      (message "%s" (substitute-command-keys "\
+\\<eprof-view-common-map>\\[eprof-toggle-full-frame] gives the profile the \
+whole frame, \\[eprof-menu] shows the other commands")))
     buffer))
 
 (cl-defun eprof-add-profile (profile &key name backend)
@@ -7411,15 +7418,20 @@ of Chrome and Node.js, the output of `perf script', and folded stacks.
 As it is not in a running program, the disassembly of its functions is
 not available, but their sources may be: see `eprof-view-source'."
   (interactive (list (read-file-name "Load profile: " nil nil t)))
-  (let ((profile (with-temp-buffer
-                   (insert-file-contents file)
-                   (goto-char (point-min))
-                   (run-hook-with-args-until-success 'eprof-file-readers
-                                                     file))))
+  (message nil)
+  (let* ((profile (with-temp-buffer
+                    (insert-file-contents file)
+                    (goto-char (point-min))
+                    (run-hook-with-args-until-success 'eprof-file-readers
+                                                      file)))
+         ;; Such as that part of the file was skipped.
+         (warning (current-message)))
     (unless profile
       (user-error "%s is not a profile that eprof can read" file))
-    (eprof-show profile :name (eprof--unique-name
-                               (file-name-nondirectory file)))))
+    (prog1 (eprof-show profile :name (eprof--unique-name
+                                      (file-name-nondirectory file)))
+      (when warning
+        (message "%s" warning)))))
 
 ;;;;; Firefox Profiler
 ;;;
