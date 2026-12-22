@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'compat)
 (require 'subr-x)
 
 ;; Options, in eprof.el.
