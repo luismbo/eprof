@@ -337,7 +337,7 @@ are nil."
                                             index name))
                             (eprof-file--markers (plist-get data :markers)
                                                  nil nil))
-                     #'< :key #'cl-fourth))
+                     #'< :key #'eprof-marker-start))
       :group-label (plist-get data :group-label)
       :internal-groups (plist-get data :internal-groups)
       :hideable (and (cdr hideable)

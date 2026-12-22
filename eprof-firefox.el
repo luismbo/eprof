@@ -303,7 +303,8 @@ profile: GCs then stopped every thread."
               ;; The end of one that began before, maybe before profiling.
               (let ((begun (pop (gethash name open))))
                 (if begun
-                    (setf (nth 4 begun) (max end (nth 3 begun)))
+                    (setf (eprof-marker-end begun)
+                          (max end (eprof-marker-start begun)))
                   (push (list :user thread label 0 end nil) markers)))
             (let ((marker
                    (list (if gc :gc :user)
@@ -596,7 +597,7 @@ between the samples of each thread, if they are known."
                                   (or (gethash marker gcs)
                                       (progn (puthash marker t gcs) nil))))
                            (nreverse markers))
-             #'< :key #'cl-fourth)))
+             #'< :key #'eprof-marker-start)))
     (let ((locations (eprof-firefox--builder-locations builder)))
       (list :source :firefox
             :product (alist-get 'product meta)

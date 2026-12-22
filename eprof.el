@@ -318,6 +318,20 @@ MOST-RATE caches what `eprof--counter-most-rate' returns."
   name description (kind :accumulated) (unit :number) color thread
   times counts numbers most-rate)
 
+(cl-defstruct (eprof-marker
+               (:type list)
+               (:constructor nil)
+               (:copier nil))
+  "What happened in a thread from one time to another.
+It is a list, as in the plists of `eprof-parse-profile', which describes
+its elements.  END is nil if the marker was unfinished: see
+`eprof--marker-end-time'."
+  kind thread name start end data)
+
+(defun eprof--marker-gc-p (marker)
+  "Whether MARKER is a garbage collection."
+  (eq (eprof-marker-kind marker) :gc))
+
 (defun eprof--parse-counter (data)
   "Return the `eprof-counter' that DATA, a plist, describes, or nil.
 See `eprof-parse-profile'."
@@ -787,7 +801,7 @@ is known.  Otherwise, it starts with the first sample or marker."
                     (or (eprof-profile-profiling-start profile)
                         (cl-loop for marker across (eprof-profile-markers
                                                     profile)
-                                 minimize (nth 3 marker))
+                                 minimize (eprof-marker-start marker))
                         first))
                (max end (or (eprof-profile-profiling-end profile) end))))
        eprof--full-ranges)))
@@ -917,17 +931,18 @@ and after one is there twice in a row, with the same TIME."
 TEXT holds comma-separated terms, as in `eprof-search', but if EXACT is
 non-nil it is the whole name."
   (if exact
-      (lambda (marker) (equal (nth 2 marker) text))
+      (lambda (marker) (equal (eprof-marker-name marker) text))
     (let ((terms (mapcar #'regexp-quote
                          (split-string text "," t "[ \t]+"))))
       (lambda (marker)
         (let ((case-fold-search t))
-          (cl-some (lambda (term) (string-match-p term (nth 2 marker)))
+          (cl-some (lambda (term)
+                     (string-match-p term (eprof-marker-name marker)))
                    terms))))))
 
 (defun eprof--marker-in-thread-p (marker thread)
   "Whether MARKER is of THREAD.  GCs are in every one, as they stop them all."
-  (or (eq (nth 0 marker) :gc) (eql (nth 1 marker) thread)))
+  (or (eprof--marker-gc-p marker) (eql (eprof-marker-thread marker) thread)))
 
 (defun eprof--marker-times (profile text exact)
   "Return when there were markers matching TEXT in each thread of PROFILE.
@@ -940,8 +955,8 @@ The result is a vector with an element for each thread, as returned by
       (aset times thread
             (eprof--merge-ranges
              (cl-loop for marker across markers
-                      for start = (nth 3 marker)
-                      for end = (eprof--marker-end profile marker)
+                      for start = (eprof-marker-start marker)
+                      for end = (eprof--marker-end-time profile marker)
                       ;; Nothing can be inside an instant.
                       when (and (> end start)
                                 (eprof--marker-in-thread-p marker thread))
@@ -6262,15 +6277,15 @@ WINDOW is the timeline's; the mouse may be in another."
 ;;; table, and the stack chart shows those of programs above its stacks.
 ;;; Not every profiler records them.
 
-(defun eprof--marker-end (profile marker)
+(defun eprof--marker-end-time (profile marker)
   "Return when MARKER ended, or if it didn't, when PROFILE did."
-  (or (nth 4 marker)
-      (max (nth 3 marker) (cdr (eprof--full-range profile)))))
+  (or (eprof-marker-end marker)
+      (max (eprof-marker-start marker) (cdr (eprof--full-range profile)))))
 
 (defun eprof--marker-label (profile marker)
   "Return MARKER's name, as the views of PROFILE show it."
-  (let ((name (nth 2 marker)))
-    (if (and eprof-downcase-names (eq (nth 0 marker) :trace)
+  (let ((name (eprof-marker-name marker)))
+    (if (and eprof-downcase-names (eq (eprof-marker-kind marker) :trace)
              (eprof-profile-case-folded profile))
         (eprof--downcase-name name)
       name)))
@@ -6280,7 +6295,7 @@ WINDOW is the timeline's; the mouse may be in another."
 Only the names of traced Common Lisp functions have packages: see
 `eprof-profile-case-folded'."
   (let ((label (eprof--marker-label profile marker)))
-    (if (and (eq (nth 0 marker) :trace)
+    (if (and (eq (eprof-marker-kind marker) :trace)
              (eprof-profile-case-folded profile)
              (> (string-width label) width)
              (string-match "\\`[^][ ()|\":]+::?" label))
@@ -6324,8 +6339,8 @@ Only the names of traced Common Lisp functions have packages: see
 
 (defun eprof--marker-text (profile marker)
   "Return a description of MARKER of PROFILE, for the echo area."
-  (let ((start (nth 3 marker))
-        (end (eprof--marker-end profile marker)))
+  (let ((start (eprof-marker-start marker))
+        (end (eprof--marker-end-time profile marker)))
     (format "%s: %s, %s, %s"
             (eprof--marker-label profile marker)
             (eprof--format-time (- end start))
@@ -6342,12 +6357,12 @@ match the search, if any.  GCs are in every thread, as they stop them all."
          (search (eprof-state-search state))
          (matcher (and search (eprof--marker-matcher search))))
     (cl-loop for marker across (eprof-profile-markers profile)
-             for start = (nth 3 marker)
+             for start = (eprof-marker-start marker)
              when (and (or (null thread)
                            (eprof--marker-in-thread-p marker thread))
                        (or (null range)
                            (and (< start (cdr range))
-                                (>= (eprof--marker-end profile marker)
+                                (>= (eprof--marker-end-time profile marker)
                                     (car range))))
                        (or (null matcher) (funcall matcher marker)))
              collect marker)))
@@ -6375,28 +6390,31 @@ Those inside others go below them.  Return a list of lists of markers."
   (let ((rows '()))                     ; (END . MARKERS), in order
     (dolist (marker (sort (copy-sequence markers)
                           (lambda (a b)
-                            (or (< (nth 3 a) (nth 3 b))
-                                (and (= (nth 3 a) (nth 3 b))
-                                     (> (eprof--marker-end profile a)
-                                        (eprof--marker-end profile b)))))))
+                            (or (< (eprof-marker-start a)
+                                   (eprof-marker-start b))
+                                (and (= (eprof-marker-start a)
+                                        (eprof-marker-start b))
+                                     (> (eprof--marker-end-time profile a)
+                                        (eprof--marker-end-time profile b)))))))
       (let* ((depth (or (cl-position-if (lambda (row)
-                                          (<= (car row) (nth 3 marker)))
+                                          (<= (car row)
+                                              (eprof-marker-start marker)))
                                         rows)
                         (length rows)))
              (row (nth depth rows)))
         (unless row
           (setq row (list 0)
                 rows (append rows (list row))))
-        (setcar row (eprof--marker-end profile marker))
+        (setcar row (eprof--marker-end-time profile marker))
         (push marker (cdr row))))
     (mapcar (lambda (row) (reverse (cdr row))) rows)))
 
 (defun eprof--marker-face (marker alternate)
   "Return the face of the box of MARKER.
 If ALTERNATE, it is a little darker, to tell it from the last one."
-  (if (eq (nth 0 marker) :gc)
+  (if (eprof--marker-gc-p marker)
       'eprof-gc-face
-    (let ((name (nth 2 marker)))
+    (let ((name (eprof-marker-name marker)))
       (list :background (if alternate
                             (eprof--hash-color name '(120 180 140)
                                                      '(160 205 180))
@@ -6412,8 +6430,9 @@ at least one, so short ones may hide others."
         (slice (/ (- (cdr range) (car range)) (float columns)))
         (alternate nil))
     (dolist (marker markers)
-      (let* ((start (- (max (nth 3 marker) (car range)) (car range)))
-             (end (- (min (eprof--marker-end profile marker) (cdr range))
+      (let* ((start (- (max (eprof-marker-start marker) (car range))
+                       (car range)))
+             (end (- (min (eprof--marker-end-time profile marker) (cdr range))
                      (car range)))
              ;; Round both, so that one that starts as another ends does
              ;; not cover its end.
@@ -6480,9 +6499,9 @@ This is for `eprof-flamegraph-draw-hook'."
                                 80)))
            (markers (cl-remove-if
                      (lambda (marker)
-                       (or (eq (nth 0 marker) :gc)
-                           (>= (nth 3 marker) (cdr range))
-                           (< (eprof--marker-end profile marker)
+                       (or (eprof--marker-gc-p marker)
+                           (>= (eprof-marker-start marker) (cdr range))
+                           (< (eprof--marker-end-time profile marker)
                               (car range))))
                      (eprof--markers
                       state (eprof--timeline-thread state))))
@@ -6636,9 +6655,9 @@ clears the echo area."
   (let* ((marker (eprof--marker-at-point))
          (state (eprof--state))
          (profile (eprof-state-profile state))
-         (start (nth 3 marker))
+         (start (eprof-marker-start marker))
          (range (cons start (max (1+ start)
-                                 (eprof--marker-end profile marker)))))
+                                 (eprof--marker-end-time profile marker)))))
     (unless (equal range (car (eprof-state-ranges state)))
       (eprof--set-ranges (cons range (eprof-state-ranges state))))
     (message "Showing only %s; %s goes back"
@@ -6686,31 +6705,31 @@ is the most that can be selected."
   "Select the time that the marker at point took, as in the timeline."
   (interactive)
   (let ((marker (eprof--marker-at-point)))
-    (eprof--marker-select (nth 3 marker)
-                          (eprof--marker-end (eprof--profile) marker))))
+    (eprof--marker-select (eprof-marker-start marker)
+                          (eprof--marker-end-time (eprof--profile) marker))))
 
 (defun eprof-marker-select-from-start ()
   "Start the selection of time where the marker at point starts."
   (interactive)
-  (eprof--marker-select (nth 3 (eprof--marker-at-point)) nil))
+  (eprof--marker-select (eprof-marker-start (eprof--marker-at-point)) nil))
 
 (defun eprof-marker-select-from-end ()
   "Start the selection of time where the marker at point ends."
   (interactive)
-  (eprof--marker-select (eprof--marker-end (eprof--profile)
-                                           (eprof--marker-at-point))
+  (eprof--marker-select (eprof--marker-end-time (eprof--profile)
+                                                (eprof--marker-at-point))
                         nil))
 
 (defun eprof-marker-select-to-start ()
   "End the selection of time where the marker at point starts."
   (interactive)
-  (eprof--marker-select nil (nth 3 (eprof--marker-at-point))))
+  (eprof--marker-select nil (eprof-marker-start (eprof--marker-at-point))))
 
 (defun eprof-marker-select-to-end ()
   "End the selection of time where the marker at point ends."
   (interactive)
-  (eprof--marker-select nil (eprof--marker-end (eprof--profile)
-                                               (eprof--marker-at-point))))
+  (eprof--marker-select nil (eprof--marker-end-time (eprof--profile)
+                                                    (eprof--marker-at-point))))
 
 (defun eprof-marker-keep-samples ()
   "Show only the samples taken inside some markers, in every view.
@@ -6721,7 +6740,7 @@ inside its own markers.  This is a transform, and is undone like them."
   (let* ((state (eprof--state))
          (profile (eprof-state-profile state))
          (search (eprof-state-search state))
-         (text (or search (nth 2 (eprof--marker-at-point))))
+         (text (or search (eprof-marker-name (eprof--marker-at-point))))
          (transform (list 'inside-markers text (not search))))
     (unless (eprof--times-known-p profile)
       (user-error "%s" (eprof--no-times-text state "This")))
@@ -6750,7 +6769,8 @@ inside its own markers.  This is a transform, and is undone like them."
   "Say what `eprof-marker-keep-samples' would do, for menus."
   (with-current-buffer (eprof--menu-buffer)
     (let ((text (or (and eprof--state (eprof-state-search eprof--state))
-                    (nth 2 (get-text-property (point) 'eprof-marker)))))
+                    (eprof-marker-name
+                     (get-text-property (point) 'eprof-marker)))))
       (if text
           (format "keep samples inside \"%s\"" (eprof--abbreviate text 16))
         "keep samples inside markers"))))
@@ -6856,7 +6876,7 @@ Line it up with the timeline, if that is above."
          (names '())
          (groups (make-hash-table :test 'equal)))
     (dolist (marker markers)
-      (let ((key (list (eq (nth 0 marker) :gc)
+      (let ((key (list (eprof--marker-gc-p marker)
                        (eprof--marker-label profile marker))))
         (unless (gethash key groups) (push key names))
         (push marker (gethash key groups))))
@@ -6890,8 +6910,8 @@ Line it up with the timeline, if that is above."
           (let* ((name (nth 1 key))
                  (group (nreverse (gethash key groups)))
                  (total (cl-loop for marker in group
-                                 sum (- (eprof--marker-end profile marker)
-                                        (nth 3 marker)))))
+                                 sum (- (eprof--marker-end-time profile marker)
+                                        (eprof-marker-start marker)))))
             (cl-loop
              for row in (eprof--marker-rows profile group)
              for first = t then nil
@@ -6927,7 +6947,8 @@ Line it up with the timeline, if that is above."
          (left-out (- (length markers) eprof--marker-table-limit))
          (origin (and markers (car (eprof--full-range profile)))))
     (cl-flet ((duration (marker)
-                (- (eprof--marker-end profile marker) (nth 3 marker))))
+                (- (eprof--marker-end-time profile marker)
+                   (eprof-marker-start marker))))
       (pcase eprof--marker-sort
         (`duration (setq markers (cl-stable-sort markers #'> :key #'duration)))
         (`name (setq markers (cl-stable-sort
@@ -6951,20 +6972,21 @@ Line it up with the timeline, if that is above."
          for n from 1 to eprof--marker-table-limit
          do (let ((start (point))
                   (label (eprof--marker-label profile marker))
-                  (thread (and (not (eq (nth 0 marker) :gc))
+                  (thread (and (not (eprof--marker-gc-p marker))
                                (null (eprof-state-thread state))
-                               (nth 1 marker))))
+                               (eprof-marker-thread marker))))
               (insert (propertize
                        (format eprof--marker-table-columns
                                ;; It may begin before profiling did.
-                               (let ((time (- (nth 3 marker) origin)))
+                               (let ((time (- (eprof-marker-start marker)
+                                              origin)))
                                  (concat (if (< time 0) "-" "")
                                          (eprof--format-time (abs time))))
                                (eprof--format-time (duration marker)))
                        'face 'eprof-number-face)
                       (propertize
                        (truncate-string-to-width label width nil ?\s "…")
-                       'face (and (eq (nth 0 marker) :gc)
+                       'face (and (eprof--marker-gc-p marker)
                                   'eprof-foreign-face)
                        'mouse-face 'highlight
                        'help-echo (concat (eprof--marker-text profile
@@ -7483,13 +7505,12 @@ Its stack chart can show UserTiming ones above the stacks.")
 (defun eprof--firefox-markers (profile markers intern)
   "Return MARKERS, of PROFILE, in the Firefox Profiler's format.
 INTERN is as for `eprof--firefox-thread'."
-  (cl-flet ((gc-p (marker) (eq (nth 0 marker) :gc))
-            (column (function) (vconcat (mapcar function markers))))
+  (cl-flet ((column (function) (vconcat (mapcar function markers))))
     `((data
        . ,(column
            (lambda (marker)
-             (let ((data (nth 5 marker)))
-               (if (gc-p marker)
+             (let ((data (eprof-marker-data marker)))
+               (if (eprof--marker-gc-p marker)
                    `((type . "GC")
                      (details . ,(eprof--marker-details marker))
                      ,@(and (plist-get data :usage-before)
@@ -7500,14 +7521,16 @@ INTERN is as for `eprof--firefox-thread'."
                    (details . ,(eprof--marker-details marker))))))))
       (name . ,(column (lambda (marker)
                          (funcall intern (eprof--marker-label profile marker)))))
-      (startTime . ,(column (lambda (marker) (/ (nth 3 marker) 1000.0))))
+      (startTime . ,(column (lambda (marker)
+                              (/ (eprof-marker-start marker) 1000.0))))
       (endTime . ,(column (lambda (marker)
-                            (if (nth 4 marker) (/ (nth 4 marker) 1000.0)
+                            (if (eprof-marker-end marker)
+                                (/ (eprof-marker-end marker) 1000.0)
                               :null))))
       ;; 1 is an interval, and 2 the start of one whose end is unknown.
-      (phase . ,(column (lambda (marker) (if (nth 4 marker) 1 2))))
+      (phase . ,(column (lambda (marker) (if (eprof-marker-end marker) 1 2))))
       (category . ,(column (lambda (marker)
-                             (if (gc-p marker)
+                             (if (eprof--marker-gc-p marker)
                                  (cl-position :gc eprof--firefox-categories
                                               :key #'car)
                                0))))
@@ -7525,7 +7548,7 @@ been alive, as the Firefox Profiler shows the markers of one thread."
                       (and (eq kind :gc)
                            first
                            (<= start last)
-                           (<= first (eprof--marker-end profile marker))))
+                           (<= first (eprof--marker-end-time profile marker))))
              collect marker)))
 
 (defun eprof--firefox-gaps (profile samples)
@@ -7983,7 +8006,7 @@ Firefox Profiler instead, export the profile to a .json file with
                (eprof--serve (eprof--firefox-json state)
                              eprof-firefox-profiler-url))
               ;; Its stack chart doesn't show these by default.
-              (if (cl-some (lambda (marker) (not (eq (nth 0 marker) :gc)))
+              (if (cl-some (lambda (marker) (not (eprof--marker-gc-p marker)))
                            (eprof-profile-markers
                             (eprof-state-profile state)))
                   "/?showUserTimings"

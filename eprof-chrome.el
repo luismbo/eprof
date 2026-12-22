@@ -395,7 +395,7 @@ pauses of the whole profile."
             collect (list kind thread name (max 0 (round (- start base)))
                           (and end (max 0 (round (- end base))))
                           data))
-   #'< :key #'cl-fourth))
+   #'< :key #'eprof-marker-start))
 
 (defun eprof-chrome--trace-profiles (events)
   "Return the CPU profiles in EVENTS, an alist from thread keys to lists.
