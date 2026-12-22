@@ -17,8 +17,9 @@
 
 ;;; Commentary:
 
-;; Used by the readers in `eprof-file-readers' whose formats are in JSON:
-;; eprof-firefox.el, eprof-speedscope.el and eprof-chrome.el.
+;; Used by the readers in `eprof-file-readers', to collect the functions,
+;; stacks and samples that they find, and by those whose formats are in
+;; JSON, to parse it.
 
 ;;; Code:
 
@@ -86,10 +87,12 @@ Arrays may lack their end: programs that write traces can stop before."
                (:constructor eprof-import--make-builder)
                (:copier nil))
   "The functions and stacks found so far in a file.
-FUNCTIONS, LOCATIONS and STACKS are for `eprof-parse-profile', reversed.
-IDS maps what identifies functions to their ids, NAMES is the set of
-names taken, and STACK-IDS maps (PREFIX . FUNCTION) to stack ids."
-  functions locations stacks
+FUNCTIONS and STACKS are for `eprof-parse-profile', reversed.  PLACES
+maps the ids of functions to their (FILE . LINE), if known.  IDS maps
+what identifies functions to their ids, NAMES is the set of names taken,
+and STACK-IDS maps (PREFIX . FUNCTION) to stack ids."
+  functions stacks
+  (places (make-hash-table))
   (ids (make-hash-table :test 'equal))
   (names (make-hash-table :test 'equal))
   (stack-ids (make-hash-table :test 'equal)))
@@ -120,10 +123,19 @@ names taken, and STACK-IDS maps (PREFIX . FUNCTION) to stack ids."
           (puthash unique t names)
           (push (list unique group kind)
                 (eprof-import--builder-functions builder))
-          (push (and file (append (list :file (eprof-import--file file))
-                                  (and line (list :line line))))
-                (eprof-import--builder-locations builder))
-          (puthash key (hash-table-count ids) ids)))))
+          (prog1 (puthash key (hash-table-count ids) ids)
+            (when file
+              (eprof-import--add-place builder (gethash key ids)
+                                       (eprof-import--file file) line)))))))
+
+(defun eprof-import--add-place (builder function file line)
+  "Say in BUILDER that FUNCTION, an id, is in FILE, and has LINE, or nil.
+If more than one of its lines is known, keep the first one in the file,
+as it is the closest to its start."
+  (let* ((places (eprof-import--builder-places builder))
+         (place (gethash function places)))
+    (cond ((null place) (puthash function (cons file line) places))
+          (line (setcdr place (min line (or (cdr place) line)))))))
 
 (defun eprof-import--add-stack (builder prefix function)
   "Return the id in BUILDER of a stack, adding it if it is new.
@@ -135,12 +147,28 @@ It is that of FUNCTION called by PREFIX, a stack id or nil."
           (push (list function prefix) (eprof-import--builder-stacks builder))
           (puthash key (hash-table-count ids) ids)))))
 
-(defun eprof-import--tables (builder)
-  "Return the properties of BUILDER's tables for `eprof-parse-profile'."
-  (let ((locations (eprof-import--builder-locations builder)))
-    (list :functions (reverse (eprof-import--builder-functions builder))
-          :locations (and (cl-some #'identity locations) (reverse locations))
-          :stacks (reverse (eprof-import--builder-stacks builder)))))
+(defun eprof-import--locations (builder directory)
+  "Return the locations of BUILDER's functions, or nil if none is known.
+See `eprof-import--tables' for DIRECTORY."
+  (let ((places (eprof-import--builder-places builder)))
+    (and (> (hash-table-count places) 0)
+         (cl-loop
+          for id below (hash-table-count (eprof-import--builder-ids builder))
+          for (file . line) = (gethash id places)
+          for full = (and file directory (expand-file-name file directory))
+          collect (and file
+                       (append
+                        (list :file (if (and full (file-exists-p full))
+                                        full
+                                      file))
+                        (and line (list :line line))))))))
+
+(defun eprof-import--tables (builder &optional directory)
+  "Return the properties of BUILDER's tables for `eprof-parse-profile'.
+If DIRECTORY is given, the names of files may be relative to it."
+  (list :functions (reverse (eprof-import--builder-functions builder))
+        :locations (eprof-import--locations builder directory)
+        :stacks (reverse (eprof-import--builder-stacks builder))))
 
 ;;; Samples
 
@@ -158,27 +186,41 @@ It is that of FUNCTION called by PREFIX, a stack id or nil."
 
 (defun eprof-import--samples (threads timed)
   "Return the properties of the samples of THREADS for `eprof-parse-profile'.
-THREADS is a list with a list of samples for each, which are lists (STACK
-TIME COUNT), in order.  TIME is in microseconds, and unused unless TIMED
-is non-nil."
+THREADS is a list with a list of samples for each, in order, which are
+lists (STACK TIME COUNT CPU-TIME).  See `eprof-import--merged-samples'."
+  (eprof-import--merged-samples
+   (cl-loop for samples in threads
+            for thread from 0
+            nconc (mapcar (lambda (sample) (cons thread sample)) samples))
+   timed))
+
+(defun eprof-import--merged-samples (samples timed &optional sorted)
+  "Return the properties of SAMPLES for `eprof-parse-profile'.
+SAMPLES is a list of (THREAD STACK TIME COUNT CPU-TIME).  Times are in
+microseconds, and unused unless TIMED is non-nil, and CPU-TIME is nil if
+unknown.  Those of each thread must be in order, or else SORTED be the
+same samples in order."
   (let ((counts (make-hash-table :test 'equal)) (order '())
-        (timeline '()) (times '()))
-    (cl-loop for samples in threads
-             for thread from 0
-             do (cl-loop for (stack time count) in samples
-                         for key = (cons stack thread)
-                         do (unless (gethash key counts) (push key order))
-                         (cl-incf (gethash key counts 0) count)
-                         (when timed
-                           (push (list stack thread count) timeline)
-                           (dotimes (_ count) (push time times)))))
+        (timeline '()) (times '()) (cpu-times '()))
+    (cl-loop for (thread stack _ count) in samples
+             for key = (cons stack thread)
+             do (unless (gethash key counts) (push key order))
+             (cl-incf (gethash key counts 0) count))
+    (when timed
+      (cl-loop for (thread stack time count cpu) in (or sorted samples)
+               do (push (list stack thread count) timeline)
+               (dotimes (_ count)
+                 (push time times)
+                 (push cpu cpu-times))))
     (unless order
       (user-error "This profile has no samples"))
     (list :samples (mapcar (lambda (key)
                              (list (car key) (cdr key) (gethash key counts)))
                            (nreverse order))
           :timeline (nreverse timeline)
-          :wall-times (nreverse times))))
+          :wall-times (nreverse times)
+          :cpu-times (and (cl-some #'identity cpu-times)
+                          (nreverse cpu-times)))))
 
 ;;; Recordings of every call
 ;;

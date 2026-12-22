@@ -135,9 +135,8 @@ they may differ in their lines.  There are NFUNCTIONS functions."
 
 (defun eprof-file--samples (threads ids timed)
   "Return the samples of THREADS, as in a file, by thread.
-Each is a list of (STACK TIME CPU COUNT).  IDS is as
-`eprof-file--canonical-stacks' returns it.  If TIMED, they are in the
-order they were taken."
+They are as for `eprof-import--samples', in the order they were taken if
+TIMED.  IDS is as `eprof-file--canonical-stacks' returns it."
   (cl-loop
    for thread in threads
    for samples = (cl-loop
@@ -149,10 +148,11 @@ order they were taken."
                            (or (null cpu) (numberp cpu))
                            (or (null count) (natnump count)))
                       "%S is not a sample, or its stack isn't there" sample)
+                  unless (eql count 0)
                   collect (list (aref ids stack)
                                 (eprof-file--microseconds time)
-                                (eprof-file--microseconds cpu)
-                                (or count 1)))
+                                (or count 1)
+                                (eprof-file--microseconds cpu)))
    collect (if timed
                (cl-stable-sort samples #'< :key #'cadr)
              samples)))
@@ -276,74 +276,53 @@ are nil."
                    threads
                    (eprof-file--canonical-stacks stacks (length functions))
                    timed))
-         (counts (make-hash-table :test 'equal)) (order '())
-         (timeline '()) (wall-times '()) (cpu-times '())
          (interval (plist-get data :interval))
          (hideable (plist-get data :hideable)))
     (eprof-file--check (cl-some #'identity samples) "it has no samples")
-    (cl-loop
-     for thread in samples
-     for index from 0
-     do (cl-loop
-         for (stack time cpu count) in thread
-         for key = (cons stack index)
-         when (> count 0)
-         do
-         (unless (gethash key counts) (push key order))
-         (cl-incf (gethash key counts 0) count)
-         (when timed
-           (push (list stack index count) timeline)
-           (dotimes (_ count)
-             (push time wall-times)
-             (push cpu cpu-times)))))
     (eprof-parse-profile
-     (list
-      :source (nth 1 language)
-      :product (plist-get data :product)
-      :mode (or (plist-get data :mode) :samples)
-      :unit (if bytes 'bytes 'samples)
-      :interval (and (numberp interval) (> interval 0) (/ interval 1e3))
-      :start-time (plist-get data :start-time)
-      :profiling-start (eprof-file--microseconds
-                        (plist-get data :profiling-start))
-      :profiling-end (eprof-file--microseconds
-                      (plist-get data :profiling-end))
-      :threads names
-      :thread-info (mapcar #'eprof-file--thread-info threads)
-      :counters (eprof-file--counters (plist-get data :counters)
-                                      (length threads))
-      :functions (eprof-file--functions functions (or (nth 2 language) :code))
-      :locations (eprof-file--locations functions directory)
-      :stacks (mapcar (lambda (stack) (list (nth 0 stack) (nth 1 stack)))
-                      stacks)
-      :samples (mapcar (lambda (key)
-                         (list (car key) (cdr key) (gethash key counts)))
-                       (nreverse order))
-      :timeline (nreverse timeline)
-      :wall-times (nreverse wall-times)
-      :cpu-times (and (cl-some #'identity cpu-times) (nreverse cpu-times))
-      :records-markers (and (or (plist-member data :markers)
-                                (cl-some (lambda (thread)
-                                           (plist-member thread :markers))
-                                         threads))
-                            t)
-      :markers (and timed
-                    (cl-stable-sort
-                     (nconc (cl-loop for thread in threads
-                                     for name in names
-                                     for index from 0
-                                     nconc (eprof-file--markers
-                                            (plist-get thread :markers)
-                                            index name))
-                            (eprof-file--markers (plist-get data :markers)
-                                                 nil nil))
-                     #'< :key #'eprof-marker-start))
-      :group-label (plist-get data :group-label)
-      :internal-groups (plist-get data :internal-groups)
-      :hideable (and (cdr hideable)
-                     (cons (car hideable)
-                           (concat "\\`" (regexp-opt (cdr hideable)) "\\'")))
-      :case-folded (plist-get data :case-folded)))))
+     (append
+      (eprof-import--samples samples timed)
+      (list
+       :source (nth 1 language)
+       :product (plist-get data :product)
+       :mode (or (plist-get data :mode) :samples)
+       :unit (if bytes 'bytes 'samples)
+       :interval (and (numberp interval) (> interval 0) (/ interval 1e3))
+       :start-time (plist-get data :start-time)
+       :profiling-start (eprof-file--microseconds
+                         (plist-get data :profiling-start))
+       :profiling-end (eprof-file--microseconds
+                       (plist-get data :profiling-end))
+       :threads names
+       :thread-info (mapcar #'eprof-file--thread-info threads)
+       :counters (eprof-file--counters (plist-get data :counters)
+                                       (length threads))
+       :functions (eprof-file--functions functions (or (nth 2 language) :code))
+       :locations (eprof-file--locations functions directory)
+       :stacks (mapcar (lambda (stack) (list (nth 0 stack) (nth 1 stack)))
+                       stacks)
+       :records-markers (and (or (plist-member data :markers)
+                                 (cl-some (lambda (thread)
+                                            (plist-member thread :markers))
+                                          threads))
+                             t)
+       :markers (and timed
+                     (cl-stable-sort
+                      (nconc (cl-loop for thread in threads
+                                      for name in names
+                                      for index from 0
+                                      nconc (eprof-file--markers
+                                             (plist-get thread :markers)
+                                             index name))
+                             (eprof-file--markers (plist-get data :markers)
+                                                  nil nil))
+                      #'< :key #'eprof-marker-start))
+       :group-label (plist-get data :group-label)
+       :internal-groups (plist-get data :internal-groups)
+       :hideable (and (cdr hideable)
+                      (cons (car hideable)
+                            (concat "\\`" (regexp-opt (cdr hideable)) "\\'")))
+       :case-folded (plist-get data :case-folded))))))
 
 ;;;###autoload
 (defun eprof-file-read-file (file)

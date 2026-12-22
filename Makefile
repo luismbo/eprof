@@ -56,12 +56,11 @@ demo: compile
 
 .PHONY: all compile check clean site demo
 
-eprof-emacs.elc: eprof.elc
-
 eprof-emacs-demo.elc: eprof-emacs.elc
 
-eprof-demo.elc eprof-folded.elc eprof-perf.elc eprof-import.elc: eprof.elc
+eprof-demo.elc eprof-import.elc: eprof.elc
 
-eprof-firefox.elc eprof-speedscope.elc eprof-chrome.elc eprof-file.elc: eprof-import.elc
+eprof-emacs.elc eprof-folded.elc eprof-perf.elc eprof-firefox.elc \
+eprof-speedscope.elc eprof-chrome.elc eprof-file.elc: eprof-import.elc
 
 eprof-demo.elc: eprof-file.elc
