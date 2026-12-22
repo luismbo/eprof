@@ -1761,24 +1761,41 @@ NAME and BACKEND are as for `eprof-add-profile'."
   (replace-regexp-in-string "%" (lambda (match) (concat match match))
                             string t t))
 
-(defvar eprof-breadcrumb-map
+(defun eprof--header-map (command)
+  "Return a keymap for buttons in header lines that run COMMAND."
   (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] 'eprof-breadcrumb-click)
-    (define-key map [header-line mouse-2] 'eprof-breadcrumb-click)
-    map)
+    (define-key map [header-line mouse-1] command)
+    (define-key map [header-line mouse-2] command)
+    map))
+
+(defun eprof--header-button (label map property value help &optional face)
+  "Return LABEL as a button for header lines, with the keymap MAP.
+Its text PROPERTY has VALUE, to tell the command of MAP what to do: see
+`eprof--clicked-property'.  HELP says what a click does."
+  (apply #'propertize label
+         property value
+         'mouse-face 'highlight
+         'help-echo (concat "mouse-1: " help)
+         'local-map map
+         (and face (list 'face face))))
+
+(defun eprof--clicked-property (event property)
+  "Return the PROPERTY of the text that EVENT clicked in a header line."
+  (let ((string (posn-string (event-start event))))
+    (and string (get-text-property (cdr string) property (car string)))))
+
+(defvar eprof-breadcrumb-map
+  (eprof--header-map 'eprof-breadcrumb-click)
   "Keymap of the breadcrumbs in header lines.")
 
 (defun eprof--header-menu (label menu)
   "Return LABEL, for the header line, as a button for MENU when clicked.
 MENU is `view', `thread' or `range'."
-  (propertize label
-              'eprof-crumb menu
-              'mouse-face 'highlight
-              'help-echo (pcase menu
-                           (`view "mouse-1: switch views")
-                           (`thread "mouse-1: choose a thread")
-                           (`range "mouse-1: choose a time range"))
-              'local-map eprof-breadcrumb-map))
+  (eprof--header-button label eprof-breadcrumb-map 'eprof-crumb menu
+                        (pcase menu
+                          (`view "switch views")
+                          (`thread "choose a thread")
+                          (`range "choose a time range"))))
 
 (defun eprof--view-menu ()
   "Return the menu of views, for the header line.
@@ -1914,12 +1931,8 @@ Return nil if there was neither."
 Clicking LABEL does CHANGE, if not nil, and the button, which says VERB,
 does CLEAR.  These are actions of `eprof-breadcrumb-click'."
   (cl-flet ((button (text action help &optional face)
-              (propertize text
-                          'eprof-crumb action
-                          'face face
-                          'mouse-face 'highlight
-                          'help-echo (concat "mouse-1: " help)
-                          'local-map eprof-breadcrumb-map)))
+              (eprof--header-button text eprof-breadcrumb-map
+                                    'eprof-crumb action help face)))
     (concat (if change (button label change "change it") label)
             " "
             (button (format "[%s]" verb) clear (concat verb " it") 'link))))
@@ -1927,13 +1940,10 @@ does CLEAR.  These are actions of `eprof-breadcrumb-click'."
 (defun eprof--crumb (label keep)
   "Return LABEL as a breadcrumb that goes back to its step when clicked.
 KEEP is the number of transforms to keep, or `menu' to choose one."
-  (propertize label
-              'eprof-crumb keep
-              'mouse-face 'highlight
-              'help-echo (if (eq keep 'menu)
-                             "mouse-1: choose a step to go back to"
-                           "mouse-1: go back to this step")
-              'local-map eprof-breadcrumb-map))
+  (eprof--header-button label eprof-breadcrumb-map 'eprof-crumb keep
+                        (if (eq keep 'menu)
+                            "choose a step to go back to"
+                          "go back to this step")))
 
 (defun eprof--breadcrumbs (state &optional width thread)
   "Return the description of STATE's thread, time range, transforms and filters.
@@ -2036,10 +2046,7 @@ Profiler.  THREAD, if given, is the thread to name instead of STATE's."
 (defvar eprof--tree-shift)
 
 (defvar eprof-column-title-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] 'eprof-table-header-click)
-    (define-key map [header-line mouse-2] 'eprof-table-header-click)
-    map)
+  (eprof--header-map 'eprof-table-header-click)
   "Keymap of the function table's column titles, which sort it.")
 
 (defun eprof--column-titles ()
@@ -2048,17 +2055,14 @@ They are in the header line, so that they stay in view when scrolling."
   (cl-flet ((title (label) (propertize label 'face
                                        'eprof-column-title-face))
             (sort-title (label sort)
-              (propertize label
-                          'face (if (eq (if (eq eprof--view 'marker-table)
-                                            eprof--marker-sort
-                                          eprof--table-sort)
-                                        sort)
-                                    '(eprof-column-title-face underline)
-                                  'eprof-column-title-face)
-                          'eprof-sort sort
-                          'mouse-face 'highlight
-                          'help-echo "mouse-1: sort by this column"
-                          'local-map eprof-column-title-map)))
+              (eprof--header-button
+               label eprof-column-title-map 'eprof-sort sort
+               "sort by this column"
+               (if (eq sort (if (eq eprof--view 'marker-table)
+                                eprof--marker-sort
+                              eprof--table-sort))
+                   '(eprof-column-title-face underline)
+                 'eprof-column-title-face))))
     (pcase eprof--view
       (`table
        (format (eprof--table-columns)
@@ -2117,12 +2121,9 @@ text, as `tabulated-list-mode''s does."
 (defun eprof-table-header-click (event)
   "Sort the function table by the column whose title was clicked."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (string (posn-string posn))
-         (sort (and string (get-text-property (cdr string) 'eprof-sort
-                                              (car string)))))
+  (let ((sort (eprof--clicked-property event 'eprof-sort)))
     (when sort
-      (with-selected-window (posn-window posn)
+      (with-selected-window (posn-window (event-start event))
         (if (eq eprof--view 'marker-table)
             (setq eprof--marker-sort sort)
           (setq eprof--table-sort sort))
@@ -2202,13 +2203,9 @@ too."
 Go back to the step of a breadcrumb, open a menu, or change or clear the
 filter or the search."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (string (posn-string posn))
-         (keep (and string
-                    (get-text-property (cdr string) 'eprof-crumb
-                                       (car string)))))
-    (with-selected-window (posn-window posn)
-      (pcase keep
+  (let ((action (eprof--clicked-property event 'eprof-crumb)))
+    (with-selected-window (posn-window (event-start event))
+      (pcase action
         (`menu (call-interactively 'eprof-pop-to-transform))
         (`view (popup-menu (eprof--view-menu) event))
         (`thread (popup-menu (eprof--thread-menu) event))
@@ -2218,7 +2215,7 @@ filter or the search."
         (`search (call-interactively 'eprof-search))
         (`clear-search (eprof-search ""))
         (`hidden (eprof-toggle-hidden-frames))
-        ((pred integerp) (eprof--pop-to keep))))))
+        ((pred integerp) (eprof--pop-to action))))))
 
 (defun eprof--no-samples-text (state &optional thread)
   "Return text that says why STATE's views show no samples.
@@ -4882,33 +4879,21 @@ a menu of these commands.
             #'eprof--strip-check-later nil t))
 
 (defvar eprof-timeline-header-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1] 'eprof-timeline-header-click)
-    (define-key map [header-line mouse-2] 'eprof-timeline-header-click)
-    map)
+  (eprof--header-map 'eprof-timeline-header-click)
   "Keymap of the buttons in the timeline's header line.")
 
 (defun eprof--strip-button (label action help &optional face)
   "Return LABEL as a button of the timeline's header line.
 ACTION is `zoom', `all-threads', `clear-spot', or the number of zooms to
 keep, undoing the selection."
-  (propertize label
-              'eprof-timeline-action action
-              'face face
-              'mouse-face 'highlight
-              'help-echo (concat "mouse-1: " help)
-              'local-map eprof-timeline-header-map))
+  (eprof--header-button label eprof-timeline-header-map
+                        'eprof-timeline-action action help face))
 
 (defun eprof-timeline-header-click (event)
   "Do what the button clicked on in the timeline's header line says."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (string (posn-string posn))
-         (action (and string
-                      (get-text-property (cdr string)
-                                         'eprof-timeline-action
-                                         (car string)))))
-    (with-selected-window (posn-window posn)
+  (let ((action (eprof--clicked-property event 'eprof-timeline-action)))
+    (with-selected-window (posn-window (event-start event))
       (setq eprof--strip-anchor nil)
       (cond ((eq action 'zoom) (eprof-timeline-zoom))
             ((eq action 'all-threads) (eprof--set-thread nil))
