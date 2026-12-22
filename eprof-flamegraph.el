@@ -501,7 +501,7 @@ when it scrolls to show point."
   "Show the root row of a bottom-up graph on WINDOW's last line.
 If the graph is shorter than WINDOW, put blank space above it, so that
 it does not leave blank space below.  Do nothing in other orientations,
-but remove the space."
+or if there are no frames, but remove the space."
   (dolist (spacer eprof-flamegraph--spacers)
     (unless (and (overlay-buffer spacer)
                  (window-live-p (overlay-get spacer 'window))
@@ -510,7 +510,7 @@ but remove the space."
   (setq eprof-flamegraph--spacers
         (cl-remove-if-not #'overlay-buffer eprof-flamegraph--spacers))
   (when (and (eq eprof-flamegraph-orientation 'bottom-up)
-             (> (buffer-size) 0)
+             (length> eprof-flamegraph--frame-positions 0)
              (eq (window-buffer window) (current-buffer)))
     (let* ((height (window-body-height window t))
            ;; Measuring stops a line or so past its limit: make sure
@@ -552,7 +552,7 @@ otherwise scroll blank space into view below the graph."
   (when (and (windowp window)
              (eq (window-buffer window) (current-buffer))
              (eq eprof-flamegraph-orientation 'bottom-up)
-             (> (buffer-size) 0))
+             (length> eprof-flamegraph--frame-positions 0))
     (let ((bottom (eprof-flamegraph--bottom-start window))
           (start (window-start window)))
       (eprof-flamegraph--scrolled window start)

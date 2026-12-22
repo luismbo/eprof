@@ -2658,6 +2658,37 @@ area shows no other message."
           (set-default 'eprof-chart-markers t)
           (eprof-tests--kill-buffers))))))
 
+(ert-deftest eprof-no-samples ()
+  "A view without samples says what leaves them out."
+  (save-window-excursion
+    (dolist (view '(flamegraph stack-chart tree table))
+      (let ((state (eprof-tests--timed-state)))
+        (unwind-protect
+            (with-current-buffer (eprof--show view state)
+              (should-not (string-match-p "No samples" (buffer-string)))
+              ;; FOO::A only runs in the other thread.
+              (setf (eprof-state-thread state) 0)
+              (eprof--push-transform '(focus-function 1))
+              (should (string-match-p "No samples with:" (buffer-string)))
+              (should (string-match-p "only thread idle: T " (buffer-string)))
+              (should (string-match-p "Focus: FOO::A: DEL undoes it"
+                                      (buffer-string)))
+              (eprof--set-ranges '((20000 . 30000)))
+              (should (string-match-p "only .* ms: l goes back"
+                                      (buffer-string)))
+              ;; In every view, the keys are those.
+              (should (eq (key-binding "l") 'eprof-timeline-zoom-out))
+              (should (eq (key-binding (kbd "DEL")) 'eprof-pop-transform))
+              ;; Redrawing, as when its window changes, keeps it.
+              (when (memq view '(flamegraph stack-chart))
+                (eprof-flamegraph-redraw)
+                (should (string-match-p "No samples with:"
+                                        (buffer-string))))
+              (eprof-pop-transform t)
+              (eprof-timeline-zoom-out t)
+              (should-not (string-match-p "No samples" (buffer-string))))
+          (eprof-tests--kill-buffers))))))
+
 (ert-deftest eprof-graph-overlays ()
   "Switching from a graph to other views leaves no overlays behind."
   (let ((state (eprof-tests--timed-state)))

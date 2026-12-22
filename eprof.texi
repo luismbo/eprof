@@ -330,6 +330,9 @@ and in the timeline.
 Go back to a step of the transforms, chosen in the minibuffer.
 @end table
 
+When these, the thread, the time range or the filter leave no samples to
+show, the views list them, and the keys that change them.
+
 As in the Firefox Profiler, the call tree, the flame graph and the
 stack chart share a selected call node: the node at point in the tree,
 and the frame at point in the graphs, drawn white on black.  Moving

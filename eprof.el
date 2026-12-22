@@ -2202,6 +2202,46 @@ filter or the search."
         (`hidden (eprof-toggle-hidden-frames))
         ((pred integerp) (eprof--pop-to keep))))))
 
+(defun eprof--no-samples-text (state &optional thread)
+  "Return text that says why STATE's views show no samples.
+It lists what is left out, and the keys that change that.  THREAD, if
+given, is the thread shown instead of STATE's."
+  (let* ((profile (eprof-state-profile state))
+         (thread (or thread (eprof-state-thread state)))
+         (range (eprof--range state))
+         (transforms (eprof-state-transforms state))
+         (filter (eprof-state-filter state))
+         (reasons
+          (delq
+           nil
+           (list
+            (and thread (> (length (eprof-profile-threads profile)) 1)
+                 (format "only thread %s: \\[eprof-select-thread] chooses another"
+                         (aref (eprof-profile-threads profile) thread)))
+            (and range
+                 (format "only %s: \\[eprof-timeline-zoom-out] goes back"
+                         (eprof--range-label profile range)))
+            (and transforms
+                 (format "%s%s: \\[eprof-pop-transform] undoes it"
+                         (eprof--transform-label (car transforms) profile)
+                         (if (cdr transforms)
+                             (format ", after %d more" (length (cdr transforms)))
+                           "")))
+            (and filter
+                 (format "filter %S: \\[eprof-filter] changes it" filter))
+            (and (eprof-state-hide state)
+                 (eprof--hideable-label profile)
+                 (format "%s frames hidden: \\[eprof-toggle-hidden-frames] \
+shows them"
+                         (eprof--hideable-label profile)))))))
+    (concat "  No samples" (if reasons " with:" "") "\n"
+            (mapconcat (lambda (reason)
+                         (concat "    "
+                                 (substitute-command-keys
+                                  (concat "\\<eprof-view-common-map>" reason))
+                                 "\n"))
+                       reasons ""))))
+
 (defun eprof--selected-label (label)
   (let ((selected (eprof-state-selected eprof--state)))
     (if selected
@@ -3421,7 +3461,9 @@ Return their keys, in tree order."
     (erase-buffer)
     ;; The column titles are in the header line.
     (when (null todo)
-      (insert "  No samples\n"))
+      (insert (if (eprof--samples (eprof--state))
+                  "  No samples\n"
+                (eprof--no-samples-text (eprof--state)))))
     (while todo
       (let* ((item (pop todo))
              (node (nth 0 item))
@@ -3772,9 +3814,12 @@ and \\`]' go back and forward through zooms.
                   nil t)
         (add-hook 'eprof-flamegraph-draw-hook #'eprof--graph-mark-selection
                   nil t)
+        (add-hook 'eprof-flamegraph-draw-hook #'eprof--graph-explain-empty
+                  nil t)
         (add-hook 'post-command-hook #'eprof--graph-select-at-point nil t))
     (remove-hook 'eprof-flamegraph-draw-hook #'eprof--chart-draw-markers t)
     (remove-hook 'eprof-flamegraph-draw-hook #'eprof--graph-mark-selection t)
+    (remove-hook 'eprof-flamegraph-draw-hook #'eprof--graph-explain-empty t)
     (remove-hook 'post-command-hook #'eprof--graph-select-at-point t))
   (dolist (hook '(window-size-change-functions window-buffer-change-functions))
     (if eprof-graph-mode
@@ -3784,6 +3829,18 @@ and \\`]' go back and forward through zooms.
 (defvar eprof-flamegraph--frame-positions)
 (defvar eprof--chart-layout)
 (defvar eprof--spot-nodes)
+
+(defun eprof--graph-explain-empty ()
+  "If the flame graph or stack chart has no frames, say why."
+  (when (and (memq eprof--view '(flamegraph stack-chart))
+             (length= eprof-flamegraph--frame-positions 0))
+    (let ((state (eprof--state))
+          (inhibit-read-only t))
+      (erase-buffer)
+      (insert (eprof--no-samples-text
+               state (and (eq eprof--view 'stack-chart)
+                          (eprof--timeline-thread state))))
+      (goto-char (point-min)))))
 
 (defun eprof--graph-zoom-filter (command)
   "Return COMMAND in the graphs of callers and callees, which zoom.
@@ -4022,6 +4079,7 @@ frames that do not match the search, if any, are grey."
       (eprof--chart-align state))
     ;; The hook ran too early for this.
     (eprof--chart-draw-markers)
+    (eprof--graph-explain-empty)
     (when (memq view '(flamegraph stack-chart))
       (eprof--graph-show-node (eprof--graph-spot-nodes state) t))
     (let ((selected (and (memq view '(flamegraph stack-chart))
@@ -4318,7 +4376,9 @@ The transforms of the call tree apply to the function at point too.
     (erase-buffer)
     ;; The column titles are in the header line.
     (when (null ids)
-      (insert "  No samples\n"))
+      (insert (if samples
+                  "  No samples\n"
+                (eprof--no-samples-text state))))
     (eprof--setup-lines)
     (cl-loop
      for f in ids
