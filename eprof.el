@@ -2198,18 +2198,19 @@ selection.  This is for `post-command-hook', in the top-down tree."
   (get-text-property (point) 'eprof-key))
 
 (defun eprof--tree-build ()
-  "Build the tree for the buffer's view."
+  "Build the tree for the buffer's view, a call tree or flame graph."
   (let* ((state (eprof--state))
          (samples (eprof--samples state))
          (selected (eprof-state-selected state)))
-    (pcase eprof--view
-      (`tree (eprof--build-tree samples (eprof-state-inverted state)))
-      (`callers (if selected
-                    (eprof--callers-tree samples selected)
-                  (eprof--make-node nil nil)))
-      (`callees (if selected
-                    (eprof--callees-tree samples selected)
-                  (eprof--make-node nil nil))))))
+    (cl-flet ((selected-tree (function)
+                (if selected
+                    (funcall function samples selected)
+                  (eprof--make-node nil nil))))
+      (pcase eprof--view
+        (`tree (eprof--build-tree samples (eprof-state-inverted state)))
+        (`flamegraph (eprof--build-tree samples))
+        (`callers (selected-tree #'eprof--callers-tree))
+        (`callees (selected-tree #'eprof--callees-tree))))))
 
 (defun eprof--tree-refresh ()
   "Rebuild and redisplay the call tree."
@@ -2914,76 +2915,83 @@ frames that do not match the search, if any, are grey."
 
 (defvar eprof--chart-leaves)
 
+(defun eprof--graph-title (state root)
+  "Return the title of the graph of STATE in the current buffer.
+ROOT is the root of its tree."
+  (let* ((window (get-buffer-window (current-buffer)))
+         ;; Leave room for what eprof-flamegraph adds to the title.
+         (width (and window (- (window-total-width window) 36))))
+    (cl-flet ((selected-name ()
+                (let ((selected (eprof-state-selected state)))
+                  (and selected
+                       (eprof--display-name (eprof-state-profile state)
+                                            selected)))))
+      (pcase eprof--view
+        (`flamegraph
+         (concat (eprof--header-menu "Flame graph" 'view) " · "
+                 (eprof--breadcrumbs state (and width (- width 14)))))
+        (`stack-chart
+         (concat (eprof--header-menu "Stack chart" 'view) " · "
+                 (eprof--breadcrumbs state (and width (- width 34))
+                                     (eprof--timeline-thread state))
+                 (and (eprof--chart-gaps-p root)
+                      (propertize " · gaps: no samples" 'face 'shadow))))
+        (`callers (format "Callers of %s" (selected-name)))
+        (`callees (format "Callees of %s" (selected-name)))))))
+
+(defun eprof--graph-function (node)
+  "Return the function of NODE, of a graph, or signal an error."
+  (or (eprof--calltree-function node)
+      (user-error "This is a garbage collection")))
+
+(defun eprof--graph-go-to-selection ()
+  "Mark the selected call node in the current graph, and show it."
+  (let ((selected (and (memq eprof--view '(flamegraph stack-chart))
+                       (eprof--graph-mark-selection))))
+    (when selected
+      (goto-char selected))
+    (setq eprof--selection-point (point))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (set-window-point window (point))
+      (eprof-flamegraph--align-bottom window)
+      ;; Rather the selection than the root row in view.
+      (unless (pos-visible-in-window-p (point) window)
+        (with-selected-window window
+          (recenter))))))
+
 (defun eprof--flamegraph-refresh ()
   "Rebuild and redraw the flame graph or stack chart in the current buffer."
   (let* ((state (eprof--state))
-         (selected (eprof-state-selected state))
          (view eprof--view)
-         (profile (eprof--profile))
+         (profile (eprof-state-profile state))
          (chart (and (eq view 'stack-chart)
-                     (eprof--stack-chart-tree
-                      (eprof--chart-samples state)
-                      (eprof--chart-range state)
-                      (let ((range (eprof--chart-range state)))
+                     (let ((range (eprof--chart-range state)))
+                       (eprof--stack-chart-tree
+                        (eprof--chart-samples state)
+                        range
                         (eprof--pauses-between profile (car range)
-                                                     (cdr range))))))
+                                               (cdr range))))))
          (chart-nodes (and chart (make-hash-table :test 'eq)))
-         (root (pcase view
-                 (`flamegraph (eprof--build-tree
-                               (eprof--samples state)))
-                 (`stack-chart (car chart))
-                 (`callers (if selected
-                               (eprof--callers-tree
-                                (eprof--samples state) selected)
-                             (eprof--make-node nil nil)))
-                 (`callees (if selected
-                               (eprof--callees-tree
-                                (eprof--samples state) selected)
-                             (eprof--make-node nil nil)))))
-         (selected-name (and selected
-                             (eprof--display-name profile selected)))
-         (window (get-buffer-window (current-buffer)))
-         ;; Leave room for what eprof-flamegraph adds to the title.
-         (width (and window (- (window-total-width window) 36))))
+         (root (if chart (car chart) (eprof--tree-build))))
     (eprof-flamegraph-show
      (eprof--calltree root chart-nodes)
      :buffer (current-buffer)
      :display nil
      :sort (not chart)
      :unit (cond (chart #'eprof--format-time)
-                 ((eq (eprof-profile-unit (eprof--profile)) 'bytes)
+                 ((eq (eprof-profile-unit profile) 'bytes)
                   #'eprof--format-bytes)
                  (t "samples"))
-     :title (pcase view
-              (`flamegraph
-               (concat (eprof--header-menu "Flame graph" 'view) " · "
-                       (eprof--breadcrumbs
-                        state (and width (- width 14)))))
-              (`stack-chart
-               (concat (eprof--header-menu "Stack chart" 'view) " · "
-                       (eprof--breadcrumbs
-                        state (and width (- width 34))
-                        (eprof--timeline-thread state))
-                       (if (eprof--chart-gaps-p root)
-                           (propertize " · gaps: no samples" 'face 'shadow)
-                         "")))
-              (`callers (format "Callers of %s" selected-name))
-              (`callees (format "Callees of %s" selected-name)))
+     :title (eprof--graph-title state root)
      :orientation (pcase view
                     (`callers 'bottom-up)
                     (`flamegraph eprof-flame-graph-orientation)
                     (_ 'top-down))
      :color-function (eprof--flamegraph-color-function)
      :describe-function
-     (lambda (node)
-       (eprof-describe-function
-        (or (eprof--calltree-function node)
-            (user-error "This is a garbage collection"))))
+     (lambda (node) (eprof-describe-function (eprof--graph-function node)))
      :find-source-function
-     (lambda (node)
-       (eprof--show-source
-        (or (eprof--calltree-function node)
-            (user-error "This is a garbage collection")))))
+     (lambda (node) (eprof--show-source (eprof--graph-function node))))
     ;; The first `eprof-flamegraph-show' in a buffer sets its major mode,
     ;; killing local variables.
     (setq eprof--view view)
@@ -3002,18 +3010,7 @@ frames that do not match the search, if any, are grey."
     (eprof--graph-explain-empty)
     (when (memq view '(flamegraph stack-chart))
       (eprof--graph-show-node (eprof--graph-spot-nodes state) t))
-    (let ((selected (and (memq view '(flamegraph stack-chart))
-                         (eprof--graph-mark-selection))))
-      (when selected
-        (goto-char selected))
-      (setq eprof--selection-point (point))
-      (dolist (window (get-buffer-window-list nil nil t))
-        (set-window-point window (point))
-        (eprof-flamegraph--align-bottom window)
-        ;; Rather the selection than the root row in view.
-        (unless (pos-visible-in-window-p (point) window)
-          (with-selected-window window
-            (recenter)))))))
+    (eprof--graph-go-to-selection)))
 
 (defun eprof-flame-graph-toggle-orientation ()
   "Draw the flame graph top-down or bottom-up.
