@@ -940,100 +940,90 @@ KEEP is the number of transforms to keep, or `menu' to choose one."
                             "choose a step to go back to"
                           "go back to this step")))
 
+(defun eprof--breadcrumb-root (state thread)
+  "Return the start of STATE's breadcrumbs: what the samples are of.
+THREAD is the thread to name, or nil for all of them."
+  (let ((profile (eprof-state-profile state))
+        (range (eprof--range state)))
+    (concat
+     (eprof--crumb (upcase (substring (symbol-name
+                                       (or (eprof-profile-mode profile) :cpu))
+                                      1))
+                   0)
+     " · "
+     (eprof--header-menu (if thread
+                             (aref (eprof-profile-threads profile) thread)
+                           "all threads")
+                         'thread)
+     (and range " · ")
+     (and range
+          (propertize (eprof--header-menu
+                       (concat "only " (eprof--range-label profile range))
+                       'range)
+                      'face 'eprof-timeline-selection))
+     (eprof--gc-label state))))
+
+(defun eprof--breadcrumb-settings (state)
+  "Return the description of what STATE hides, filters and searches."
+  (cl-flet ((text (name string change clear)
+              (and string
+                   (eprof--header-setting
+                    (format "%s: %S" name (eprof--abbreviate string 24))
+                    change clear "clear"))))
+    (mapconcat (lambda (setting) (concat "  " setting))
+               (delq nil
+                     (list (and (eprof-state-hide state)
+                                (eprof--header-setting
+                                 (format "%s hidden"
+                                         (eprof--hideable-label
+                                          (eprof-state-profile state)))
+                                 nil 'hidden "show"))
+                           (text "filter" (eprof-state-filter state)
+                                 'filter 'clear-filter)
+                           (text "search" (eprof-state-search state)
+                                 'search 'clear-search)))
+               "")))
+
+(defun eprof--join-breadcrumbs (root crumbs width)
+  "Return ROOT followed by CRUMBS, in at most WIDTH columns if not nil.
+If they don't fit, replace the first of CRUMBS by an ellipsis that offers
+them in a menu, but always keep the last one."
+  (let* ((separator " › ")
+         (hidden 0)
+         (ellipsis nil)
+         (size (lambda (strings)
+                 (cl-loop for string in strings
+                          sum (+ (length separator) (length string)))))
+         (left (and width (- width (length root) (funcall size crumbs)))))
+    (while (and width (cdr crumbs)
+                (< left (funcall size ellipsis)))
+      (cl-incf left (funcall size (list (pop crumbs))))
+      (cl-incf hidden)
+      (setq ellipsis (list (format "… %d more" hidden))))
+    (mapconcat #'identity
+               `(,root
+                 ,@(and ellipsis (list (eprof--crumb (car ellipsis) 'menu)))
+                 ,@crumbs)
+               separator)))
+
 (defun eprof--breadcrumbs (state &optional width thread)
   "Return the description of STATE's thread, time range, transforms and filters.
 Each transform is a breadcrumb that can be clicked to go back to it.
 If WIDTH is given and the breadcrumbs are longer, the middle ones are
 replaced by an ellipsis that offers them in a menu, as in the Firefox
 Profiler.  THREAD, if given, is the thread to name instead of STATE's."
-  (let* ((profile (eprof-state-profile state))
-         (thread (or thread (eprof-state-thread state)))
-         (root (concat
-                (eprof--crumb
-                 (upcase (substring
-                          (symbol-name
-                           (or (eprof-profile-mode profile) :cpu))
-                          1))
-                 0)
-                " · "
-                (eprof--header-menu
-                 (if thread
-                     (aref (eprof-profile-threads profile) thread)
-                   "all threads")
-                 'thread)
-                (let ((range (eprof--range state)))
-                  (if range
-                      (concat " · "
-                              (propertize
-                               (eprof--header-menu
-                                (concat "only "
-                                        (eprof--range-label profile
-                                                                  range))
-                                'range)
-                               'face 'eprof-timeline-selection))
-                    ""))
-                (eprof--gc-label state)))
-         (crumbs (cl-loop for transform
-                          in (reverse (eprof-state-transforms state))
-                          for keep from 1
-                          collect (eprof--crumb
-                                   (eprof--transform-label transform
-                                                                 profile)
-                                   keep)))
-         (separator " › ")
-         (settings
-          (delq nil
-                (list (and (eprof-state-hide state)
-                           (eprof--header-setting
-                            (format "%s hidden"
-                                    (eprof--hideable-label profile))
-                            nil 'hidden "show"))
-                      (and (eprof-state-filter state)
-                           (eprof--header-setting
-                            (format "filter: %S"
-                                    (eprof--abbreviate
-                                     (eprof-state-filter state) 24))
-                            'filter 'clear-filter "clear"))
-                      (and (eprof-state-search state)
-                           (eprof--header-setting
-                            (format "search: %S"
-                                    (eprof--abbreviate
-                                     (eprof-state-search state) 24))
-                            'search 'clear-search "clear")))))
-         (suffix (mapconcat (lambda (setting) (concat "  " setting))
-                            settings ""))
-         (all (mapconcat #'identity (cons root crumbs) separator)))
-    (when (and width (> (+ (length all) (length suffix)) width) crumbs)
-      ;; Keep the root and as many of the last crumbs as fit, and always
-      ;; the last one.
-      (let* ((tail (list (car (last crumbs))))
-             (hidden (butlast crumbs))
-             (ellipsis (lambda (n)
-                         (eprof--crumb (format "… %d more" n) 'menu)))
-             (length-of
-              (lambda (tail hidden)
-                (+ (length root) (length suffix)
-                   (cl-loop for crumb in tail
-                            sum (+ (length separator) (length crumb)))
-                   (if hidden
-                       (+ (length separator)
-                          (length (funcall ellipsis (length hidden))))
-                     0)))))
-        (while (and hidden
-                    (<= (funcall length-of (cons (car (last hidden))
-                                                 tail)
-                                 (butlast hidden))
-                        width))
-          (push (car (last hidden)) tail)
-          (setq hidden (butlast hidden)))
-        (setq all (mapconcat #'identity
-                             (append (list root)
-                                     (and hidden
-                                          (list (funcall ellipsis
-                                                         (length hidden))))
-                                     tail)
-                             separator))))
-    (concat all suffix)))
+  (let ((settings (eprof--breadcrumb-settings state)))
+    (concat (eprof--join-breadcrumbs
+             (eprof--breadcrumb-root state
+                                     (or thread (eprof-state-thread state)))
+             (cl-loop for transform in (reverse (eprof-state-transforms state))
+                      for keep from 1
+                      collect (eprof--crumb
+                               (eprof--transform-label
+                                transform (eprof-state-profile state))
+                               keep))
+             (and width (- width (length settings))))
+            settings)))
 
 (defvar eprof--table-sort)
 (defvar eprof--marker-sort)
