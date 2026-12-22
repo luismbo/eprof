@@ -41,6 +41,7 @@
 
 (require 'cl-lib)
 (require 'eprof)
+(require 'eprof-import)
 
 (defconst eprof-perf--sample-regexp
   (concat "^[ \t]*\\([^ \t\n#].*?\\)[ \t]+"         ; 1: command
@@ -228,48 +229,22 @@ relative to DIRECTORY."
         (commands (make-hash-table)) ; thread id -> its last command
         (pids (make-hash-table)) ; the ids of the processes
         (frame-ids (make-hash-table :test 'eq))
-        (function-ids (make-hash-table :test 'equal)) ; (NAME . GROUP) -> id
-        (names (make-hash-table :test 'equal))
-        (functions '())
-        (places (make-hash-table))
-        (stack-ids (make-hash-table :test 'equal))
-        (stacks '())
-        (counts (make-hash-table :test 'equal))
-        (order '())
-        (timed '()))
-    (cl-labels
-        ((function-id (name group kind)
-           (let ((key (cons name group)))
-             (or (gethash key function-ids)
-                 (let ((unique name))
-                   ;; Libraries may have functions of the same name, but
-                   ;; the views tell functions apart by name.
-                   (when (gethash name names)
-                     (setq unique (format "%s (%s)" name (or group "?"))))
-                   (puthash unique t names)
-                   (push (list unique group kind) functions)
-                   (puthash key (hash-table-count function-ids)
-                            function-ids)))))
-         (frame-id (frame caller-group)
+        (builder (eprof-import--make-builder))
+        (found '()))                    ; (TIME THREAD STACK), reversed
+    (cl-flet
+        ((frame-id (frame caller-group)
            (pcase-let ((`(,name ,group ,kind ,place) frame))
              (or (gethash frame frame-ids)
                  (let* ((inlined (eq group 'inlined))
                         ;; An inlined function is part of its caller.
-                        (id (function-id name (if inlined caller-group group)
-                                         kind)))
+                        (id (eprof-import--add-function
+                             builder name (if inlined caller-group group)
+                             nil nil kind)))
                    (when place
-                     (let ((known (gethash id places)))
-                       (if known
-                           (setcdr known (min (cdr known) (cdr place)))
-                         (puthash id (cons (car place) (cdr place)) places))))
+                     (eprof-import--add-place builder id
+                                              (car place) (cdr place)))
                    (unless inlined (puthash frame id frame-ids))
-                   id))))
-         (stack-id (prefix f)
-           (let ((key (cons prefix f)))
-             (or (gethash key stack-ids)
-                 (progn
-                   (push (list f prefix) stacks)
-                   (puthash key (hash-table-count stack-ids) stack-ids))))))
+                   id)))))
       (pcase-dolist (`(,sample-event ,time ,thread ,command ,pid ,frames)
                      samples)
         (when (equal sample-event event)
@@ -289,70 +264,56 @@ relative to DIRECTORY."
               (puthash pid t pids))
             (dolist (frame (or frames '(("[no stack]" nil :unknown nil))))
               (unless (eq (nth 1 frame) 'inlined) (setq group (nth 1 frame)))
-              (setq stack (stack-id stack (frame-id frame group))))
-            (let ((key (cons stack (car entry))))
-              (unless (gethash key counts) (push key order))
-              (cl-incf (gethash key counts 0)))
-            (push (list time (car entry) stack) timed)))))
-    ;; Samples may be slightly out of order between CPUs.
-    (setq timed (and (cl-every #'car timed)
-                     (cl-stable-sort (nreverse timed) #'< :key #'car)))
-    (let ((start (caar timed))
-          (mode (if (string-match-p
-                     "\\`\\(?:cpu-\\)?cycles\\|\\`cpu-clock\\|\\`task-clock"
-                     event)
-                    :cpu
-                  :samples)))
-      (list :source :perf
-            :mode mode
-            :interval (and (eq mode :cpu) (eprof-perf--interval timed))
-            :group-label "library"
-            :internal-groups '("kernel")
-            :threads (let ((names (make-vector (hash-table-count threads)
-                                               nil)))
-                       (maphash (lambda (_ entry)
-                                  (aset names (car entry) (nth 1 entry)))
-                                threads)
-                       (append names nil))
-            ;; As in the Firefox Profiler, a process's main thread is the
-            ;; one with its id, and its command names the process.
-            :thread-info
-            (let ((infos (make-vector (hash-table-count threads) nil)))
-              (maphash
-               (lambda (thread entry)
-                 (let* ((main (and (integerp thread) (gethash thread pids)))
-                        (pid (or (nth 2 entry) (and main thread))))
-                   (aset infos (car entry)
-                         (append
-                          (and pid (list :pid pid))
-                          (and pid (gethash pid commands)
-                               (list :process (gethash pid commands)))
-                          (and (integerp thread) (> thread 0)
-                               (list :tid thread))
-                          (and main (list :main t))))))
-               threads)
-              (append infos nil))
-            :functions (nreverse functions)
-            :stacks (nreverse stacks)
-            :samples (mapcar (lambda (key)
-                               (list (car key) (cdr key) (gethash key counts)))
-                             (nreverse order))
-            :timeline (mapcar (lambda (sample)
-                                (list (nth 2 sample) (nth 1 sample) 1))
-                              timed)
-            :wall-times (mapcar (lambda (sample) (round (- (car sample) start)))
-                                timed)
-            :locations
-            (and (> (hash-table-count places) 0)
-                 (cl-loop
-                  for id below (hash-table-count function-ids)
-                  for (file . line) = (gethash id places)
-                  collect (and file
-                               (let ((full (expand-file-name file directory)))
-                                 (list :file (if (file-exists-p full)
-                                                 full
-                                               file)
-                                       :line line)))))))))
+              (setq stack (eprof-import--add-stack
+                           builder stack (frame-id frame group))))
+            (push (list time (car entry) stack) found)))))
+    (setq found (nreverse found))
+    (let* ((timed (cl-every #'car found))
+           ;; Samples may be slightly out of order between CPUs.
+           (sorted (and timed (cl-stable-sort (copy-sequence found) #'<
+                                              :key #'car)))
+           (start (caar sorted))
+           (mode (if (string-match-p
+                      "\\`\\(?:cpu-\\)?cycles\\|\\`cpu-clock\\|\\`task-clock"
+                      event)
+                     :cpu
+                   :samples)))
+      (append
+       (list :source :perf
+             :mode mode
+             :interval (and (eq mode :cpu) (eprof-perf--interval sorted))
+             :group-label "library"
+             :internal-groups '("kernel")
+             :threads (let ((names (make-vector (hash-table-count threads)
+                                                nil)))
+                        (maphash (lambda (_ entry)
+                                   (aset names (car entry) (nth 1 entry)))
+                                 threads)
+                        (append names nil))
+             ;; As in the Firefox Profiler, a process's main thread is the
+             ;; one with its id, and its command names the process.
+             :thread-info
+             (let ((infos (make-vector (hash-table-count threads) nil)))
+               (maphash
+                (lambda (thread entry)
+                  (let* ((main (and (integerp thread) (gethash thread pids)))
+                         (pid (or (nth 2 entry) (and main thread))))
+                    (aset infos (car entry)
+                          (append
+                           (and pid (list :pid pid))
+                           (and pid (gethash pid commands)
+                                (list :process (gethash pid commands)))
+                           (and (integerp thread) (> thread 0)
+                                (list :tid thread))
+                           (and main (list :main t))))))
+                threads)
+               (append infos nil)))
+       (cl-flet ((sample (found)
+                   (pcase-let ((`(,time ,thread ,stack) found))
+                     (list thread stack (and timed (round (- time start))) 1))))
+         (eprof-import--merged-samples (mapcar #'sample found) timed
+                                       (mapcar #'sample sorted)))
+       (eprof-import--tables builder directory)))))
 
 ;;;###autoload
 (defun eprof-perf-read-file (file)
