@@ -1,7 +1,8 @@
 EMACS ?= emacs
 # Before Emacs 30, this needs to have -L and the directory of compat.
 LOAD_PATH ?=
-ELS = eprof-flamegraph.el eprof.el eprof-export.el eprof-emacs.el eprof-demo.el eprof-emacs-demo.el \
+ELS = eprof-flamegraph.el eprof-profile.el eprof.el eprof-export.el eprof-emacs.el \
+	eprof-demo.el eprof-emacs-demo.el \
 	eprof-folded.el eprof-perf.el eprof-import.el eprof-firefox.el \
 	eprof-speedscope.el eprof-chrome.el eprof-file.el
 ELCS = $(ELS:.el=.elc)
@@ -14,7 +15,7 @@ compile: $(ELCS)
 	$(EMACS) -Q --batch -L . $(LOAD_PATH) --eval '(setq byte-compile-error-on-warn t)' \
 		-f batch-byte-compile $<
 
-eprof.elc: eprof-flamegraph.elc
+eprof.elc: eprof-flamegraph.elc eprof-profile.elc
 
 check: compile
 	$(EMACS) -Q --batch -L . $(LOAD_PATH) -L test -l eprof-tests -l eprof-emacs-tests \
