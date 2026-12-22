@@ -2140,14 +2140,10 @@ to a node in one selects it, and the other shows it."
   "Make STATE's selection follow TRANSFORM, about to be applied.
 It goes where its node goes, or if TRANSFORM drops it, to the nearest
 caller it keeps.  Remember it, for undoing TRANSFORM."
-  (let ((key (eprof-state-selection state))
-        (target nil))
+  (let ((key (eprof-state-selection state)))
     (push (cons (length (eprof-state-transforms state)) key)
           (eprof-state-selection-history state))
-    (while (and key (not target))
-      (setq target (eprof--tree-remap-key transform key nil)
-            key (cdr key)))
-    (eprof--select state target)))
+    (eprof--select state (eprof--tree-remap-nearest transform key nil))))
 
 (defun eprof--selection-restore (state step)
   "Restore STATE's selection from before transform STEP + 1."
@@ -3303,9 +3299,7 @@ selection.  This is for `post-command-hook', in the top-down tree."
   ;; `eprof--tree-follow-point' shifts the new tree if needed.
   (setq eprof--root (eprof--tree-build)
         eprof--tree-shift 0)
-  ;; Show the target, expanding its callers.
-  (cl-loop for caller on (cdr eprof--tree-target)
-           do (puthash caller t eprof--expanded))
+  (eprof--tree-expand-callers eprof--tree-target eprof--expanded)
   (let* ((matches (eprof--tree-reveal-matches))
          (heaviest (unless (eprof--tree-any-expanded-p)
                      (eprof--tree-expand-heaviest)))
@@ -3349,6 +3343,17 @@ for may still be part of a stack with it, and is kept."
           (append result nil)
         (nreverse (append result nil))))))
 
+(defun eprof--tree-remap-nearest (transform key inverted)
+  "Return KEY after TRANSFORM, or if that drops it, its nearest caller kept.
+Return nil if there is none.  See `eprof--tree-remap-key'."
+  (cl-loop for caller on key
+           thereis (eprof--tree-remap-key transform caller inverted)))
+
+(defun eprof--tree-expand-callers (key expanded)
+  "Add the callers of the node with KEY to EXPANDED, to show the node.
+EXPANDED is a table like `eprof--expanded'."
+  (cl-loop for caller on (cdr key) do (puthash caller t expanded)))
+
 (defun eprof--tree-remap (transform)
   "Make the tree's expanded nodes and point follow TRANSFORM.
 Map each through it, as the Firefox Profiler does with its selected
@@ -3358,24 +3363,17 @@ it, to the nearest caller it keeps."
     (let* ((inverted (and (eq eprof--view 'tree)
                           (eprof-state-inverted (eprof--state))))
            (key (eprof--tree-key-at-point))
-           (target nil)
+           (target (eprof--tree-remap-nearest transform key inverted))
            (expanded (make-hash-table :test 'equal)))
       (maphash (lambda (k _)
                  (let ((new (eprof--tree-remap-key transform k inverted)))
                    (when new (puthash new t expanded))))
                eprof--expanded)
-      (while (and key (not target))
-        (setq target (eprof--tree-remap-key transform key inverted)
-              key (cdr key)))
-      (when target
-        (let ((ancestor (cdr target)))
-          (while ancestor
-            (puthash ancestor t expanded)
-            (setq ancestor (cdr ancestor)))))
+      (eprof--tree-expand-callers target expanded)
       (push (list (1- (length (eprof-state-transforms
                                (eprof--state))))
                   inverted
-                  (eprof--tree-key-at-point)
+                  key
                   eprof--expanded)
             eprof--tree-history)
       (setq eprof--expanded expanded
@@ -3433,10 +3431,7 @@ Return their keys, in tree order."
             (when (eprof--flag flags (eprof-node-func node))
               (setq count (1+ count))
               (push key matches)
-              (let ((ancestor (cdr key)))
-                (while ancestor
-                  (puthash ancestor t eprof--expanded)
-                  (setq ancestor (cdr ancestor)))))
+              (eprof--tree-expand-callers key eprof--expanded))
             (dolist (child (reverse (eprof-node-children node)))
               (push (cons child (cons (eprof-node-func child) key))
                     todo))))))
