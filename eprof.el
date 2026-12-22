@@ -293,12 +293,25 @@ those of the profiler itself, can be hidden, and LABEL names them.  CASE-FOLDED 
 functions of the program's own kinds can be shown in lower case: see
 `eprof-downcase-names'.  UNIT is what the samples' counts are:
 `samples', or `bytes' for memory profiles whose counts are the bytes
-allocated."
+allocated.  CACHE is for `eprof--cached'."
   mode interval threads functions samples timeline names groups locations
   wall-times cpu-times start-time product internal-groups
   markers records-markers thread-info (counters [])
   source (group-label "group") hideable case-folded (unit 'samples)
-  profiling-start profiling-end)
+  profiling-start profiling-end cache)
+
+(defmacro eprof--cached (profile key &rest body)
+  "Return the value of BODY, computed just once for PROFILE.
+KEY, a symbol, names it in the profile's cache.  It must not be nil, nor
+depend on anything that changes."
+  (declare (indent 2) (debug (form symbolp body)))
+  (let ((object (make-symbol "profile")) (value (make-symbol "value")))
+    `(let ((,object ,profile))
+       (or (plist-get (eprof-profile-cache ,object) ',key)
+           ;; Not the value of `setf', which can be the whole plist.
+           (let ((,value (progn ,@body)))
+             (setf (plist-get (eprof-profile-cache ,object) ',key) ,value)
+             ,value)))))
 
 (cl-defstruct (eprof-counter
                (:constructor eprof--make-counter)
@@ -783,28 +796,21 @@ the samples, and their COUNTs, whatever they are."
               (push (cons stack (aref sample 2)) result)))))
     (nreverse result)))
 
-(defvar eprof--full-ranges (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--full-range', by profile.")
-
 (defun eprof--full-range (profile)
   "Return the time range of PROFILE, which must have the times of samples.
 A time range is (START . END), in microseconds, START included and END
 not.  As in the Firefox Profiler, it starts when profiling did, if that
 is known.  Otherwise, it starts with the first sample or marker."
-  (or (gethash profile eprof--full-ranges)
-      (puthash
-       profile
-       (let* ((times (eprof-profile-wall-times profile))
-              (first (cl-reduce #'min times))
-              (end (1+ (cl-reduce #'max times))))
-         (cons (min first
-                    (or (eprof-profile-profiling-start profile)
-                        (cl-loop for marker across (eprof-profile-markers
-                                                    profile)
-                                 minimize (eprof-marker-start marker))
-                        first))
-               (max end (or (eprof-profile-profiling-end profile) end))))
-       eprof--full-ranges)))
+  (eprof--cached profile full-range
+    (let* ((times (eprof-profile-wall-times profile))
+           (first (cl-reduce #'min times))
+           (end (1+ (cl-reduce #'max times))))
+      (cons (min first
+                 (or (eprof-profile-profiling-start profile)
+                     (cl-loop for marker across (eprof-profile-markers profile)
+                              minimize (eprof-marker-start marker))
+                     first))
+            (max end (or (eprof-profile-profiling-end profile) end))))))
 
 (defun eprof--range (state)
   "Return the time range whose samples STATE's views show, or nil for all."
@@ -836,21 +842,14 @@ It has the digits needed to tell apart times STEP microseconds apart."
 
 ;;; No samples are taken during GC, which stops every thread.
 
-(defvar eprof--pauses (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--pauses', by profile.")
-
 (defun eprof--pauses (profile)
   "Return when PROFILE's program was stopped for GC, if that was recorded.
 The result is a vector of time ranges, in order, that do not overlap."
-  (or (gethash profile eprof--pauses)
-      (puthash profile
-               (eprof--merge-ranges
-                (cl-loop
-                 for (kind _ _ start end) across (eprof-profile-markers
-                                                  profile)
-                 when (and (eq kind :gc) end (> end start))
-                 collect (cons start end)))
-               eprof--pauses)))
+  (eprof--cached profile pauses
+    (eprof--merge-ranges
+     (cl-loop for (kind _ _ start end) across (eprof-profile-markers profile)
+              when (and (eq kind :gc) end (> end start))
+              collect (cons start end)))))
 
 (defun eprof--merge-ranges (ranges)
   "Return RANGES, a list of time ranges sorted by start, as a vector.
@@ -1048,18 +1047,12 @@ Count those in SAMPLES, if given, rather than all."
              do (cl-incf (aref counts (aref sample 1)) (aref sample 2)))
     counts))
 
-(defvar eprof--thread-samples (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--thread-samples', by profile.")
-
 (defun eprof--thread-samples (profile)
   "Return the samples of each thread of PROFILE, a vector of vectors.
 Their elements are (STACK TIME CPU-TIME), as in
 `eprof--firefox-samples'."
-  (or (gethash profile eprof--thread-samples)
-      (puthash profile
-               (vconcat (mapcar #'vconcat
-                                (eprof--firefox-samples profile)))
-               eprof--thread-samples)))
+  (eprof--cached profile thread-samples
+    (vconcat (mapcar #'vconcat (eprof--firefox-samples profile)))))
 
 (defun eprof--thread-loads (profile)
   "Return how busy each thread of PROFILE was.
@@ -1091,26 +1084,20 @@ That is the thread selected, or else the busiest one."
                  when (> (aref counts i) (aref counts best)) do (setq best i)
                  finally return best))))
 
-(defvar eprof--usual-gaps (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--usual-gap', by profile.")
-
 (defun eprof--usual-gap (profile)
   "Return the usual time between a running thread's samples in PROFILE.
 It can be longer than the interval asked for, as timers are coarse.
 This is the lower quartile over all threads, as those that seldom run
 may have no samples for long."
-  (or (gethash profile eprof--usual-gaps)
-      (puthash profile
-               (let ((gaps '()))
-                 (cl-loop for samples across (eprof--thread-samples
-                                              profile)
-                          do (cl-loop for last = nil then time
-                                      for (nil time) across samples
-                                      when last do (push (- time last) gaps)))
-                 (if gaps
-                     (nth (/ (length gaps) 4) (sort gaps #'<))
-                   (* 1e6 (or (eprof-profile-interval profile) 0.01))))
-               eprof--usual-gaps)))
+  (eprof--cached profile usual-gap
+    (let ((gaps '()))
+      (cl-loop for samples across (eprof--thread-samples profile)
+               do (cl-loop for last = nil then time
+                           for (nil time) across samples
+                           when last do (push (- time last) gaps)))
+      (if gaps
+          (nth (/ (length gaps) 4) (sort gaps #'<))
+        (* 1e6 (or (eprof-profile-interval profile) 0.01))))))
 
 (defun eprof--times-known-p (profile)
   "Whether the profiler recorded when PROFILE's samples were taken."
@@ -3198,23 +3185,17 @@ See `eprof--node-key'.")
 (defvar-local eprof--positions nil
   "Hash table mapping node keys to the positions of their lines.")
 
-(defvar eprof--count-widths (make-hash-table :test 'eq :weakness 'key)
-  "Cache of `eprof--count-width', by profile.")
-
 (defun eprof--count-width (&optional profile)
   "Return the width of the sample count columns for PROFILE.
 It fits its total sample count, and the column titles."
   (let ((profile (or profile (eprof--profile))))
-    (or (gethash profile eprof--count-widths)
-        (puthash profile
-                 (if (eq (eprof-profile-unit profile) 'bytes)
-                     (length "999.9 MB")
-                   (max 5 (length (number-to-string
-                                   (cl-loop for sample
-                                            across (eprof-profile-samples
+    (eprof--cached profile count-width
+      (if (eq (eprof-profile-unit profile) 'bytes)
+          (length "999.9 MB")
+        (max 5 (length (number-to-string
+                        (cl-loop for sample across (eprof-profile-samples
                                                     profile)
-                                            sum (aref sample 2))))))
-                 eprof--count-widths))))
+                                 sum (aref sample 2)))))))))
 
 (defun eprof--tree-columns ()
   "Return the format of the call tree's columns: total, %, self."
