@@ -40,6 +40,7 @@
 
 (require 'cl-lib)
 (require 'eprof)
+(require 'eprof-import)
 
 (defconst eprof-folded--line-regexp
   "^\\(.*[^ \t\r\n]\\)[ \t]+\\([0-9]+\\(?:\\.[0-9]*\\)?\\)[ \t\r]*$"
@@ -99,40 +100,22 @@ If the name of FILE does not say so, all of its lines must look like it."
 Return a profile, or nil if it has something else: see
 `eprof-file-readers'."
   (when (eprof-folded--p file)
-    (let ((frame-ids (make-hash-table :test 'equal)) ; as in the file
-          (function-ids (make-hash-table :test 'equal))
-          (functions '())
-          (places (make-hash-table))    ; function -> (FILE . LINE)
-          (stack-ids (make-hash-table :test 'equal))
-          (stacks '())
-          (counts (make-hash-table))
-          (order '())
+    (let ((builder (eprof-import--make-builder))
+          (frame-ids (make-hash-table :test 'equal)) ; as in the file
+          (samples '())
           (skipped 0)
           (comparison t))
-      (cl-labels
+      (cl-flet
           ((function-id (frame)
              (or (gethash frame frame-ids)
                  (pcase-let* ((`(,name ,group ,kind ,source ,line)
                                (eprof-folded--frame frame))
-                              (id (gethash name function-ids)))
-                   (unless id
-                     (setq id (hash-table-count function-ids))
-                     (puthash name id function-ids)
-                     (push (list name group kind) functions))
+                              ;; The name has the file, but not the line.
+                              (id (eprof-import--add-function
+                                   builder name group nil nil kind)))
                    (when source
-                     ;; The first line known is the closest to the start.
-                     (let ((place (gethash id places)))
-                       (if place
-                           (setcdr place (min (cdr place) line))
-                         (puthash id (cons source line) places))))
-                   (puthash frame id frame-ids))))
-           (stack-id (prefix f)
-             (let ((key (cons prefix f)))
-               (or (gethash key stack-ids)
-                   (progn
-                     (push (list f prefix) stacks)
-                     (puthash key (hash-table-count stack-ids)
-                              stack-ids))))))
+                     (eprof-import--add-place builder id source line))
+                   (puthash frame id frame-ids)))))
         (goto-char (point-min))
         (while (not (eobp))
           (cond
@@ -147,14 +130,14 @@ Return a profile, or nil if it has something else: see
                                         frames)))
                 (when (> count 0)
                   (dolist (frame (split-string frames ";" t "[ \t]+"))
-                    (setq stack (stack-id stack (function-id frame))))
+                    (setq stack (eprof-import--add-stack
+                                 builder stack (function-id frame))))
                   (when stack
-                    (unless (gethash stack counts) (push stack order))
-                    (cl-incf (gethash stack counts 0) count))))))
+                    (push (list stack nil count) samples))))))
            ((not (looking-at-p "[ \t\r]*$\\|#"))
             (setq skipped (1+ skipped))))
           (forward-line 1)))
-      (cond ((null order)
+      (cond ((null samples)
              (user-error "%s has no folded stacks" file))
             (comparison
              (user-error "%s compares two profiles, which eprof can't show"
@@ -162,34 +145,18 @@ Return a profile, or nil if it has something else: see
       (when (> skipped 0)
         (message "Skipped %d lines of %s that are not folded stacks"
                  skipped (file-name-nondirectory file)))
-      (eprof-parse-profile
-       (list :source :folded
-             :mode :samples
-             :group-label (if (zerop (hash-table-count places))
-                              "library"
-                            "file")
-             :threads '("all")
-             :functions (nreverse functions)
-             :stacks (nreverse stacks)
-             :samples (mapcar (lambda (stack)
-                                (list stack 0 (gethash stack counts)))
-                              (nreverse order))
-             :locations
-             (and (> (hash-table-count places) 0)
-                  (cl-loop
-                   for id below (hash-table-count function-ids)
-                   for place = (gethash id places)
-                   collect
-                   (and place
-                        ;; Relative names may be relative to the profile.
-                        (let ((full (expand-file-name
-                                     (car place)
-                                     (file-name-directory
-                                      (expand-file-name file)))))
-                          (list :file (if (file-exists-p full)
-                                          full
-                                        (car place))
-                                :line (cdr place)))))))))))
+      (let ((tables (eprof-import--tables
+                     builder (file-name-directory (expand-file-name file)))))
+        (eprof-parse-profile
+         (append
+          (list :source :folded
+                :mode :samples
+                :group-label (if (plist-get tables :locations)
+                                 "file"
+                               "library")
+                :threads '("all"))
+          (eprof-import--samples (list (nreverse samples)) nil)
+          tables))))))
 
 (provide 'eprof-folded)
 
