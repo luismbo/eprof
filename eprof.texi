@@ -278,11 +278,7 @@ Open another profile.  @xref{Profile files}.
 @kbditem{E, eprof-export-menu}
 Show a menu of ways to export the profile: @kbd{e} saves it to a file
 (@pxref{Profile files}), and @kbd{f} and @kbd{s} open it in the Firefox
-Profiler and speedscope, as do these keys:
-@kbditem{P, eprof-firefox-profiler}
-Open the profile in the Firefox Profiler; see above.
-@kbditem{W, eprof-speedscope}
-Open the profile in speedscope; see above.
+Profiler and speedscope.
 @item ,
 @itemx M-x eprof-display-menu
 @findex eprof-display-menu
