@@ -1465,7 +1465,7 @@ loaded profiles get buffers of their own."
                    "50%"))))
 
 (ert-deftest eprof-timeline-counters ()
-  "Counters have rows in the timeline, after the threads, which keys skip."
+  "Counters have rows in the timeline, after the threads, which keys reach."
   (let* ((state (eprof-tests--timed-state))
          (profile (eprof-state-profile state))
          (eprof-show-timeline t))
@@ -1494,14 +1494,40 @@ loaded profiles get buffers of their own."
                         nil (current-buffer)
                         (+ (line-beginning-position)
                            eprof--strip-label-width 1))))
-              ;; Down from the last thread stays there.
               (forward-line -1)
               ;; Threads tell what is known of them.
               (should (string-prefix-p
                        "idle\n\nmouse-1"
                        (get-text-property (point) 'help-echo)))
-              (eprof-timeline-next-line)
-              (should (= (line-number-at-pos) 3))
+              ;; Down from the last thread is the counter, the last line.
+              (move-to-column eprof--strip-label-width)
+              (eprof--strip-follow (current-buffer))
+              (let ((thread (car eprof--strip-spot))
+                    (current nil)
+                    (shown nil))
+                (should thread)
+                (eprof-timeline-next-line 5)
+                (should (= (line-number-at-pos) 4))
+                (should (= (current-column) eprof--strip-label-width))
+                (forward-char 2)
+                (cl-letf (((symbol-function 'message)
+                           (lambda (_format text) (push text shown)))
+                          ((symbol-function 'current-message)
+                           (lambda () current)))
+                  (eprof--strip-post-command)
+                  (should (string-match-p "\\`Memory: up to 1\\.0 MB, at "
+                                          (car shown)))
+                  ;; Not over other messages.
+                  (setq current "Something else")
+                  (eprof--strip-post-command)
+                  (should (= (length shown) 1)))
+                ;; The mark moves along, in the same thread.
+                (eprof--strip-follow (current-buffer))
+                (should (equal eprof--strip-spot
+                               (cons thread
+                                     (eprof--strip-slices-range 2 2))))
+                (eprof-timeline-previous-line)
+                (should (= (line-number-at-pos) 3)))
               (eprof--set-preview '(20000 . 40000))
               (should (string-match-p "· Memory \\+1\\.0 MB"
                                       (eprof--strip-header-line)))))

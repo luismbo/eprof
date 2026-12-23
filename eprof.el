@@ -3775,9 +3775,10 @@ Click a thread's name, or press \\`SPC' on it, to show only its samples.
 thread.  The stack chart shows a single thread, which is then the one
 marked here, and clicking a time of another thread shows that one.
 
-Counters, such as of memory, have lines after the threads: the mouse
-on one tells its value, and the header line tells their values at the
-mark and what they did in the selection.
+Counters, such as of memory, have lines after the threads: moving point
+or the mouse to one tells its value, and the header line tells their
+values at the mark and what they did in the selection.  Moving along a
+counter moves the mark of the thread that was marked, or shown.
 
 The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
 \\`0' hides the timeline, and \\`q' quits the view along with it.  \\`?' shows
@@ -4314,6 +4315,23 @@ least one shown."
     (eprof--chart-align state)
     (eprof--marker-chart-align state)))
 
+(defun eprof--strip-counter-value-text (counter slice)
+  "Return what COUNTER's value was in SLICE of the timeline, as text."
+  (let* ((profile (eprof-state-profile (eprof--state)))
+         (range (eprof--strip-slices-range slice slice))
+         (interval (eprof--counter-interval profile))
+         (value (aref (eprof--counter-slices counter range 1 interval) 0)))
+    (if value
+        (format "%s %s, at %s"
+                (if (eq (eprof-counter-kind counter) :rate)
+                    "averaging" "up to")
+                (eprof--counter-text
+                 counter value nil
+                 (and (eq (eprof-counter-unit counter) :percent)
+                      (eprof--counter-most-rate counter interval)))
+                (eprof--range-label profile range))
+      "unknown then")))
+
 (defun eprof--strip-counter-echo (_window object position)
   "Return the help of the counter at POSITION in OBJECT, the timeline.
 That is its name and, on a time, its value then."
@@ -4324,29 +4342,35 @@ That is its name and, on a time, its value then."
         (let* ((profile (eprof-state-profile (eprof--state)))
                (counter (aref (eprof-profile-counters profile)
                               (get-text-property position 'eprof-counter)))
-               (slice (eprof--strip-slice-at-point))
-               (range (and slice (eprof--strip-slices-range slice slice)))
-               (interval (eprof--counter-interval profile))
-               (value (and range (aref (eprof--counter-slices
-                                        counter range 1 interval)
-                                       0)))
-               (summary (and value
-                             (eprof--counter-text
-                              counter value nil
-                              (and (eq (eprof-counter-unit counter) :percent)
-                                   (eprof--counter-most-rate counter
-                                                             interval))))))
+               (description (eprof-counter-description counter))
+               (slice (eprof--strip-slice-at-point)))
           (concat (eprof--counter-label profile counter)
-                  (let ((text (eprof-counter-description counter)))
-                    (if text (concat ": " text) ""))
-                  (cond (summary
-                         (format "\n%s %s, at %s"
-                                 (if (eq (eprof-counter-kind counter) :rate)
-                                     "averaging" "up to")
-                                 summary (eprof--range-label profile range)))
-                        (range "\nunknown then")
-                        (t ""))
-                  "\n\ndrag mouse-1: select a time range"))))))
+                  (and description (concat ": " description))
+                  (and slice
+                       (concat "\n" (eprof--strip-counter-value-text
+                                     counter slice)))
+                  "\n\nmouse-1: on a time, show what was running\n\
+drag mouse-1: select a time range"))))))
+
+(defvar-local eprof--strip-echoed nil
+  "The text that `eprof--strip-echo' last showed.")
+
+(defun eprof--strip-echo ()
+  "Tell the value of the counter at point, if any, in the echo area.
+Do nothing when the echo area shows another message, as each command
+clears the echo area."
+  (let ((index (get-text-property (point) 'eprof-counter))
+        (slice (eprof--strip-slice-at-point))
+        (current (current-message)))
+    (when (and index slice
+               (or (null current) (equal current eprof--strip-echoed)))
+      (let* ((profile (eprof-state-profile (eprof--state)))
+             (counter (aref (eprof-profile-counters profile) index))
+             (text (format "%s: %s" (eprof--counter-label profile counter)
+                           (eprof--strip-counter-value-text counter slice)))
+             (message-log-max nil))
+        (setq eprof--strip-echoed text)
+        (message "%s" text)))))
 
 (defun eprof--strip-range-slices (range)
   "Return the slices of the time RANGE, as (FIRST . END)."
@@ -4534,7 +4558,7 @@ Show the timeline if it is not."
 ;;; Selecting time and threads
 
 (defun eprof--strip-clamp-point ()
-  "Move point to the nearest slice of a thread."
+  "Move point to the nearest slice of a thread or counter."
   (let ((column (min (max (current-column) eprof--strip-label-width)
                      (+ eprof--strip-label-width
                         eprof--strip-columns -1))))
@@ -4543,17 +4567,19 @@ Show the timeline if it is not."
     (move-to-column column)))
 
 (defun eprof-timeline-next-line (&optional n)
-  "Move down N threads, or up if N is negative.
-Stop at the first and last threads without complaining."
+  "Move down N threads or counters, or up if N is negative.
+Stop at the first and last lines without complaining."
   (interactive "^p")
   (let ((n (or n 1))
         (column (current-column)))
     (while (and (/= n 0)
                 (let ((line (save-excursion
                               (and (zerop (forward-line (if (> n 0) 1 -1)))
-                                   (text-property-not-all
-                                    (point) (line-end-position)
-                                    'eprof-thread nil)
+                                   ;; Not the ruler, nor the buffer's end.
+                                   (or (get-text-property (point)
+                                                          'eprof-thread)
+                                       (get-text-property (point)
+                                                          'eprof-counter))
                                    (point)))))
                   (when line
                     (goto-char line)
@@ -4562,8 +4588,8 @@ Stop at the first and last threads without complaining."
       (setq n (if (> n 0) (1- n) (1+ n))))))
 
 (defun eprof-timeline-previous-line (&optional n)
-  "Move up N threads, or down if N is negative.
-Stop at the first and last threads without complaining."
+  "Move up N threads or counters, or down if N is negative.
+Stop at the first and last lines without complaining."
   (interactive "^p")
   (eprof-timeline-next-line (- (or n 1))))
 
@@ -4614,9 +4640,9 @@ The views follow after a short pause."
         (eprof--invalidate)))))
 
 (defun eprof--strip-post-command ()
-  "Keep point on the threads, and mark the spot it moved to.
+  "Keep point on the threads and counters, and mark the spot it moved to.
 If a selection is being made, extend it instead.  Scrolling may move
-point, but is not to mark anything."
+point, but is not to mark anything.  Tell the value of a counter."
   (when (eq eprof--view 'timeline)
     (eprof--strip-clamp-point)
     (let ((position (eprof--strip-position)))
@@ -4632,7 +4658,8 @@ point, but is not to mark anything."
               ;; Not when the timeline was just shown.
               (eprof--strip-position
                (eprof--strip-follow-later)))
-        (setq eprof--strip-position position)))))
+        (setq eprof--strip-position position)))
+    (eprof--strip-echo)))
 
 ;;; Moving the views to what was running at point
 
@@ -4707,6 +4734,16 @@ the frames that can be hidden, name the innermost other one too: see
             (and own (not (eql own leaf))
                  (concat ", in " (eprof--display-name profile own))))))
 
+(defun eprof--strip-thread-to-mark (state)
+  "Return the thread of STATE's profile to mark at point, or nil if none.
+Counters are not of a single thread's stacks, so on one, that is the
+thread shown, or else the one already marked, or else the busiest."
+  (or (get-text-property (point) 'eprof-thread)
+      (and (get-text-property (point) 'eprof-counter)
+           (or (eprof--strip-thread state)
+               (car eprof--strip-spot)
+               (eprof--timeline-thread state)))))
+
 (defun eprof--strip-follow (buffer)
   "Mark the spot at point in BUFFER, a timeline.
 Move the views to what was running there."
@@ -4714,7 +4751,7 @@ Move the views to what was running there."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let* ((state (eprof--state))
-             (thread (get-text-property (point) 'eprof-thread))
+             (thread (eprof--strip-thread-to-mark state))
              (slice (eprof--strip-slice-at-point))
              (deactivate-mark nil))
         (when (and thread slice)

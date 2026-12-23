@@ -408,10 +408,13 @@ the threads, and in the color the profile gives it, if any.  A
 @dfn{level}, such as of memory, is drawn as the Firefox Profiler draws it,
 from the least to the most in the time shown, and each column has the
 most there was then; a @dfn{rate}, such as of CPU used, is drawn from
-zero, with the average of each column.  The mouse on a column tells its
-value, and the header line tells their values at the mark, and how much
-a level changed or the average of a rate in the selected time range.
-The keys that move between threads skip them.
+zero, with the average of each column.  Moving point or the mouse to a
+column tells its value, and the header line tells their values at the
+mark, and how much a level changed or the average of a rate in the
+selected time range.
+Moving point along a counter also marks that time in the thread shown, or
+else in the one last marked, or the busiest, and so tells what was running
+when, say, memory grew.
 
 Samples do not tell when something began, and there are none during
 garbage collection.  For that there are @dfn{markers}, which some
