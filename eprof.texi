@@ -396,6 +396,9 @@ for these too, and tells the average CPU usage in the selection.
 Clicking a thread's name, or @kbd{SPC}, shows only its samples;
 @samp{[all threads]} in the header line, or @kbd{SPC} again, shows those
 of every thread, as selecting all of them does in the Firefox Profiler.
+While a single thread is shown, the mark stays in it: moving point along
+the line of another thread, or of a counter, marks that time in the
+thread shown, and selecting another thread takes the mark there.
 The mouse on a thread's name shows its whole name, and its process and
 id, if the profile has them.  The stack chart shows a single thread, the
 busiest one if none was selected, and the timeline then marks that one.
@@ -412,9 +415,9 @@ zero, with the average of each column.  Moving point or the mouse to a
 column tells its value, and the header line tells their values at the
 mark, and how much a level changed or the average of a rate in the
 selected time range.
-Moving point along a counter also marks that time in the thread shown, or
-else in the one last marked, or the busiest, and so tells what was running
-when, say, memory grew.
+Moving point along a counter also marks that time in the thread last
+marked, or the busiest, and so tells what was running when, say, memory
+grew.
 
 Samples do not tell when something began, and there are none during
 garbage collection.  For that there are @dfn{markers}, which some

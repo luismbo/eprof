@@ -3777,8 +3777,11 @@ marked here, and clicking a time of another thread shows that one.
 
 Counters, such as of memory, have lines after the threads: moving point
 or the mouse to one tells its value, and the header line tells their
-values at the mark and what they did in the selection.  Moving along a
-counter moves the mark of the thread that was marked, or shown.
+values at the mark and what they did in the selection.
+
+If a single thread is shown, moving point along any line marks the time
+in that thread.  Otherwise it marks the thread at point, or on a
+counter, the one that was marked.
 
 The views' keys \\`1' to \\`6' also work here, \\`o' goes to the view and back, and
 \\`0' hides the timeline, and \\`q' quits the view along with it.  \\`?' shows
@@ -4736,13 +4739,39 @@ the frames that can be hidden, name the innermost other one too: see
 
 (defun eprof--strip-thread-to-mark (state)
   "Return the thread of STATE's profile to mark at point, or nil if none.
-Counters are not of a single thread's stacks, so on one, that is the
-thread shown, or else the one already marked, or else the busiest."
-  (or (get-text-property (point) 'eprof-thread)
+If the views show a single thread, that is the one, wherever point is,
+as they cannot show what others did.  Otherwise it is the one at point,
+or on a counter, the one already marked, or else the busiest."
+  (or (eprof--strip-thread state)
+      (get-text-property (point) 'eprof-thread)
       (and (get-text-property (point) 'eprof-counter)
-           (or (eprof--strip-thread state)
-               (car eprof--strip-spot)
+           (or (car eprof--strip-spot)
                (eprof--timeline-thread state)))))
+
+(defun eprof--current-spot (state)
+  "Return the spot of STATE's timeline, as (THREAD . RANGE), or nil.
+If the views now show another thread only, move the spot to that one."
+  (let ((strip (eprof--part-buffer state 'timeline))
+        (shown (eprof--strip-thread state)))
+    (when strip
+      (with-current-buffer strip
+        (when (and eprof--strip-spot shown)
+          (setq eprof--strip-spot (cons shown (cdr eprof--strip-spot))))
+        eprof--strip-spot))))
+
+(defun eprof--strip-show-spot (state)
+  "Move STATE's views to what was running at its timeline's spot."
+  (let* ((sample (eprof--spot-sample state))
+         (stack (and sample
+                     (eprof--shown-stack
+                      state sample (car (eprof--current-spot state))))))
+    (dolist (view (eprof--buffers state))
+      (with-current-buffer view
+        (pcase eprof--view
+          (`tree (when stack (eprof--tree-show-stack stack)))
+          (`table (when stack (eprof--table-show-stack stack)))
+          ((or `flamegraph `stack-chart)
+           (eprof--graph-show-node (eprof--graph-spot-nodes state))))))))
 
 (defun eprof--strip-follow (buffer)
   "Mark the spot at point in BUFFER, a timeline.
@@ -4758,17 +4787,7 @@ Move the views to what was running there."
           (setq eprof--strip-spot
                 (cons thread (eprof--strip-slices-range slice slice)))
           (eprof--strip-update-spot)
-          (let* ((sample (eprof--spot-sample state))
-                 (stack (and sample
-                             (eprof--shown-stack state sample thread))))
-            (dolist (view (cl-remove buffer (eprof--buffers state)))
-              (with-current-buffer view
-                (pcase eprof--view
-                  (`tree (when stack (eprof--tree-show-stack stack)))
-                  (`table (when stack (eprof--table-show-stack stack)))
-                  ((or `flamegraph `stack-chart)
-                   (eprof--graph-show-node
-                    (eprof--graph-spot-nodes state))))))))
+          (eprof--strip-show-spot state))
         (force-mode-line-update t)))))
 
 (defun eprof--strip-clear-spot ()
@@ -4789,10 +4808,10 @@ Move the views to what was running there."
     (delete-overlay eprof--strip-spot-overlay)
     (setq eprof--strip-spot-overlay nil))
   (when eprof--strip-spot
-    (cl-destructuring-bind (thread . range) eprof--strip-spot
+    (cl-destructuring-bind (thread . range)
+        (eprof--current-spot (eprof--state))
       (let* ((state (eprof--state))
              (profile (eprof-state-profile state))
-             (shown (eprof--strip-thread state))
              (sample (eprof--sample-at profile thread range))
              (stack (and sample
                          (eprof--sample-stack state sample thread)))
@@ -4804,19 +4823,14 @@ Move the views to what was running there."
         (setq eprof--strip-spot-usage
               (eprof--average-usage profile range thread)
               eprof--strip-spot-label
-              (concat
-               (cond ((eprof--paused-at-p profile range)
-                      "garbage collection")
-                     ((null sample)
-                      (if (eprof--thread-lifetime profile thread)
-                          "thread not running"
-                        "idle, no samples"))
-                     ((null stack) "not among the samples shown")
-                     (t (eprof--stack-label profile stack)))
-               (and shown (not (eql thread shown))
-                    (format " (%s is not shown)"
-                            (aref (eprof-profile-threads profile)
-                                  thread)))))
+              (cond ((eprof--paused-at-p profile range)
+                     "garbage collection")
+                    ((null sample)
+                     (if (eprof--thread-lifetime profile thread)
+                         "thread not running"
+                       "idle, no samples"))
+                    ((null stack) "not among the samples shown")
+                    (t (eprof--stack-label profile stack))))
         (when (and line (< first end))
           (let ((start (+ line eprof--strip-label-width))
                 (color (face-background 'eprof-spot-face nil t)))
@@ -4830,13 +4844,10 @@ Move the views to what was running there."
             (overlay-put eprof--strip-spot-overlay 'priority 1)))))))
 
 (defun eprof--spot-sample (state)
-  "Return the sample at the spot of STATE's timeline, if its thread is shown.
+  "Return the sample at the spot of STATE's timeline, or nil.
 See `eprof--sample-at'."
-  (let* ((strip (eprof--part-buffer state 'timeline))
-         (spot (and strip (buffer-local-value 'eprof--strip-spot strip)))
-         (shown (eprof--strip-thread state)))
+  (let ((spot (eprof--current-spot state)))
     (and spot
-         (or (null shown) (eql (car spot) shown))
          (eprof--sample-at (eprof-state-profile state)
                                  (car spot) (cdr spot)))))
 
@@ -4847,11 +4858,8 @@ See `eprof--sample-at'."
       (if (eq eprof--view 'stack-chart)
           (eprof--chart-nodes (nth 1 sample))
         (eprof--graph-stack-nodes
-         (eprof--shown-stack
-          state sample
-          (car (buffer-local-value
-                'eprof--strip-spot
-                (eprof--part-buffer state 'timeline)))))))))
+         (eprof--shown-stack state sample
+                             (car (eprof--current-spot state))))))))
 
 (defun eprof--sample-stack (state sample thread)
   "Return the stack of SAMPLE, of THREAD, with STATE's transforms.
@@ -5124,14 +5132,17 @@ Transforms are undone by \\<eprof-view-common-map>\
 
 (defun eprof-timeline-select-thread ()
   "Show only the samples of the thread at point, or if it is, of all.
-The stack chart cannot show all threads, so there just show this one."
+The stack chart cannot show all threads, so there just show this one.
+If a time is marked, mark it in this thread."
   (interactive)
   (let* ((state (eprof--state))
          (thread (get-text-property (point) 'eprof-thread))
          (shown-p (eql thread (eprof--strip-thread state))))
     (when (and thread
                (not (and shown-p (eprof--strip-chart-p state))))
-      (eprof--set-thread (unless shown-p thread)))))
+      (eprof--set-thread (unless shown-p thread))
+      (when (and eprof--strip-spot (not shown-p))
+        (eprof--strip-show-spot state)))))
 
 (defun eprof-timeline-mouse-select (event)
   "Select the time range that the mouse is dragged over.

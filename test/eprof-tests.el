@@ -1572,10 +1572,24 @@ loaded profiles get buffers of their own."
                   (should (= (eprof--samples-total
                               (eprof--samples state))
                              7))
-                  ;; If one thread is shown, moving does not change it,
-                  ;; but clicking does.
+                  ;; If one thread is shown, moving along another marks
+                  ;; the one shown, but clicking changes it.
                   (with-current-buffer main (eprof--set-thread 1))
-                  (should (equal (spot 2 end) "FOO::B (idle is not shown)"))
+                  (with-current-buffer strip
+                    ;; The mark, of the other, moved with it.
+                    (should (eql (car eprof--strip-spot) 1))
+                    (should (equal eprof--strip-spot-label "BAR::C")))
+                  (should (equal (spot 2 end) "BAR::C"))
+                  (should (equal (key) '(3 1 0)))
+                  ;; Selecting the thread at point takes the mark there.
+                  (with-current-buffer strip
+                    (eprof-timeline-select-thread)
+                    (should (eql (car eprof--strip-spot) 0))
+                    (should (equal eprof--strip-spot-label "FOO::B")))
+                  (should (equal (key) '(2 0)))
+                  (with-current-buffer main (eprof--set-thread 1))
+                  ;; Redrawing moved point to that of the window.
+                  (spot 2 end)
                   (should (eql (eprof-state-thread state) 1))
                   (with-current-buffer strip
                     (should (string-match-p "busy.*\\[all threads\\]"
