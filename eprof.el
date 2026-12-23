@@ -2862,6 +2862,8 @@ table, is given, add each node to it, with what it became."
   (require 'profiler)
   (let* ((profile (eprof--profile))
          (top (profiler-make-calltree))
+         ;; Many nodes can have the same function: share its name.
+         (names (make-hash-table :test 'eql))
          (todo (list (cons root top))))
     (while todo
       (let* ((item (pop todo)) (node (car item)) (calltree (cdr item))
@@ -2872,9 +2874,12 @@ table, is given, add each node to it, with what it became."
                              (cond ((null f) nil)
                                    ((eq f :gc)
                                     (propertize "GC" 'eprof-gc t))
-                                   (t (propertize
-                                       (eprof--display-name profile f)
-                                       'eprof-function f))))
+                                   ((gethash f names))
+                                   (t (puthash
+                                       f (propertize
+                                          (eprof--display-name profile f)
+                                          'eprof-function f)
+                                       names))))
                     :count (eprof-node-total child)
                     :parent calltree)))
             (when table (puthash child c table))
