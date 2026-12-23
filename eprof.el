@@ -2973,6 +2973,18 @@ ROOT is the root of its tree."
                                                (cdr range))))))
          (chart-nodes (and chart (make-hash-table :test 'eq)))
          (root (if chart (car chart) (eprof--tree-build))))
+    ;; Before drawing, so that the hook that draws the rest runs, and the
+    ;; chart lines up with the timeline at once.  Setting the major mode
+    ;; kills local variables.
+    (unless (derived-mode-p 'eprof-flamegraph-mode)
+      (eprof-flamegraph-mode)
+      (setq eprof--view view)
+      (eprof--setup-buffer state))
+    (eprof-graph-mode 1)
+    (when (and chart (eprof--part-window state nil t))
+      (let ((layout (eprof--strip-layout state)))
+        (unless (equal layout eprof--chart-layout)
+          (eprof--chart-set-layout layout))))
     (eprof-flamegraph-show
      (eprof--calltree root chart-nodes)
      :buffer (current-buffer)
@@ -2992,22 +3004,13 @@ ROOT is the root of its tree."
      (lambda (node) (eprof-describe-function (eprof--graph-function node)))
      :find-source-function
      (lambda (node) (eprof--show-source (eprof--graph-function node))))
-    ;; The first `eprof-flamegraph-show' in a buffer sets its major mode,
-    ;; killing local variables.
-    (setq eprof--view view)
-    (eprof--setup-buffer state)
-    (eprof-graph-mode 1)
     (setq eprof--spot-nodes nil
           eprof--graph-width (eprof--graph-window-width))
     (when chart
       (setq eprof--chart-leaves
             (mapcar (lambda (leaf)
                       (cons (car leaf) (gethash (cdr leaf) chart-nodes)))
-                    (cdr chart)))
-      (eprof--chart-align state))
-    ;; The hook ran too early for this.
-    (eprof--chart-draw-markers)
-    (eprof--graph-explain-empty)
+                    (cdr chart))))
     (when (memq view '(flamegraph stack-chart))
       (eprof--graph-show-node (eprof--graph-spot-nodes state) t))
     (eprof--graph-go-to-selection)))
@@ -5354,8 +5357,11 @@ If ALTERNATE, it is a little darker, to tell it from the last one."
   "Draw MARKERS of PROFILE, which do not overlap, as a line of text.
 The line is RANGE, split in COLUMNS slices of time.  Every marker takes up
 at least one, so short ones may hide others."
-  (let ((line (propertize (make-string columns ?\s) 'face 'default))
-        (slice (/ (- (cdr range) (car range)) (float columns)))
+  (let ((slice (/ (- (cdr range) (car range)) (float columns)))
+        ;; The box seen in each column: (MARKER FROM LABEL ALTERNATE).
+        ;; There can be many more markers than columns, so find those
+        ;; that others hide before making any text for them.
+        (boxes (make-vector columns nil))
         (alternate nil))
     (dolist (marker markers)
       (let* ((start (- (max (eprof-marker-start marker) (car range))
@@ -5366,24 +5372,35 @@ at least one, so short ones may hide others."
              ;; not cover its end.
              (from (min (1- columns) (max 0 (round start slice))))
              (to (min columns (max (1+ from) (round end slice))))
-             (label (if (>= (- to from) 3)
-                        (truncate-string-to-width
-                         (eprof--marker-short-label profile marker (- to from))
-                         (- to from) nil ?\s "…")
-                      (make-string (- to from) ?\s))))
+             (label (and (>= (- to from) 3)
+                         (truncate-string-to-width
+                          (eprof--marker-short-label profile marker (- to from))
+                          (- to from) nil ?\s "…"))))
         ;; Wide characters could make it longer.
-        (when (= (length label) (- to from))
-          (setq line (concat (substring line 0 from)
-                             (propertize
-                              label
-                              'face (eprof--marker-face marker alternate)
-                              'eprof-marker marker
-                              'mouse-face 'highlight
-                              'help-echo (eprof--marker-text profile
-                                                                   marker))
-                             (substring line to))))
+        (when (or (null label) (= (length label) (- to from)))
+          (let ((box (list marker from label alternate)))
+            (cl-loop for column from from below to
+                     do (aset boxes column box))))
         (setq alternate (not alternate))))
-    line))
+    (cl-loop
+     with column = 0
+     while (< column columns)
+     concat
+     (let* ((box (aref boxes column))
+            (start column)
+            (end (or (cl-position box boxes :start start :test-not #'eq)
+                     columns)))
+       (setq column end)
+       (if (null box)
+           (propertize (make-string (- end start) ?\s) 'face 'default)
+         (cl-destructuring-bind (marker from label alternate) box
+           (propertize (if label
+                           (substring label (- start from) (- end from))
+                         (make-string (- end start) ?\s))
+                       'face (eprof--marker-face marker alternate)
+                       'eprof-marker marker
+                       'mouse-face 'highlight
+                       'help-echo (eprof--marker-text profile marker))))))))
 
 ;;; Above the stack chart
 

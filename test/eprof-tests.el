@@ -2361,6 +2361,59 @@ Its menu is its own."
       (should (equal (cl-third (get-text-property 20 'eprof-marker line))
                      "phase")))))
 
+(ert-deftest eprof-marker-line-hidden ()
+  "Only the markers that are seen are described."
+  (let* ((profile (eprof-tests--marked-profile))
+         (marker (lambda (name start end)
+                   (list :user 0 name start end nil)))
+         (long (funcall marker "long" 0 60000))
+         (short (cl-loop for i below 100
+                         collect (funcall marker (format "s%d" i)
+                                          (+ 60000 i) (+ 60001 i))))
+         (described '()))
+    (cl-letf (((symbol-function 'eprof--marker-text)
+               (lambda (_profile marker)
+                 (push marker described)
+                 (eprof-marker-name marker))))
+      (let ((line (eprof--marker-line profile (cons long short)
+                                      '(0 . 100000) 10)))
+        (should (equal (substring-no-properties line) "long      "))
+        (should (eq (get-text-property 5 'eprof-marker line) long))
+        ;; The last one drawn is the one seen.
+        (should (eq (get-text-property 6 'eprof-marker line)
+                    (car (last short))))
+        (should-not (get-text-property 7 'eprof-marker line))
+        (should (= (length described) 2))))))
+
+(ert-deftest eprof-chart-drawn-once ()
+  "Showing the stack chart under the timeline draws it only once."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (eprof-show-timeline t)
+        (graphs 0)
+        (markers 0))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (eprof--show 'tree state)
+            (should (eprof--part-window state 'timeline))
+            (let ((draw (symbol-function 'eprof-flamegraph--draw))
+                  (draw-markers (symbol-function 'eprof--chart-draw-markers)))
+              (cl-letf (((symbol-function 'eprof-flamegraph--draw)
+                         (lambda (&rest args)
+                           (cl-incf graphs)
+                           (apply draw args)))
+                        ((symbol-function 'eprof--chart-draw-markers)
+                         (lambda ()
+                           (cl-incf markers)
+                           (funcall draw-markers))))
+                (with-current-buffer (eprof--show 'stack-chart state)
+                  (should eprof--chart-layout)
+                  (should eprof--chart-marker-overlay))
+                (should (= graphs 1))
+                (should (= markers 1)))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-marker-views ()
   "The marker chart and table show markers, and zoom into them."
   (let ((state (eprof--make-state (eprof-tests--marked-profile)
