@@ -155,6 +155,12 @@ match a search.")
 \\[eprof-flamegraph-find-source] calls it with the frame's `profiler-calltree'
 node.")
 
+(defvar-local eprof-flamegraph-prepare-function nil
+  "Function called before drawing the graph, or nil.
+Its argument is the width of the graph in pixels, or nil if it is zoomed
+into a frame.  It can change the tree, such as to leave out the frames
+too narrow to be drawn, with nodes that are gaps in their place.")
+
 ;;; Layout: call tree -> flat list of frames
 
 (cl-defstruct (eprof-flamegraph-frame
@@ -291,11 +297,21 @@ WIN is the window showing the buffer, or nil; CW is its char width."
                 (- (window-body-width win t) cw 1))
            (* 80 cw))))
 
+(defun eprof-flamegraph--char-width (win)
+  "Return the width of a character in WIN, the graph's window, or nil."
+  (if win (window-font-width win) (frame-char-width)))
+
+(defun eprof-flamegraph--drawn-p (start width total-px)
+  "Whether a frame at START, WIDTH wide, is drawn on a canvas of TOTAL-PX.
+START and WIDTH are fractions of the canvas.  It is unless it covers no
+pixel, and then neither do those that it called."
+  (< (round (* start total-px)) (round (* (+ start width) total-px))))
+
 (defun eprof-flamegraph--render-text (frames max-depth)
   "Draw FRAMES into the current buffer, one row per depth.
 MAX-DEPTH is the deepest row."
   (let* ((win (get-buffer-window (current-buffer) t))
-         (cw (if win (window-font-width win) (frame-char-width)))
+         (cw (eprof-flamegraph--char-width win))
          (total-px (eprof-flamegraph--canvas-width win cw))
          (pad (if (display-graphic-p) eprof-flamegraph-text-padding 0))
          (border (if (display-graphic-p) eprof-flamegraph-frame-border 0))
@@ -307,7 +323,9 @@ MAX-DEPTH is the deepest row."
             (x1 (round (* (+ (eprof-flamegraph-frame-start frame)
                              (eprof-flamegraph-frame-width frame))
                           total-px))))
-        (when (>= (- x1 x0) 1)          ; skip sub-pixel frames
+        (when (eprof-flamegraph--drawn-p (eprof-flamegraph-frame-start frame)
+                                         (eprof-flamegraph-frame-width frame)
+                                         total-px)
           (push (list x0 x1 frame)
                 (aref rows (eprof-flamegraph-frame-depth frame))))))
     (dolist (depth (if (eq eprof-flamegraph-orientation 'bottom-up)
@@ -444,6 +462,12 @@ If POINT is non-nil, restore point there after drawing."
         (inhibit-modification-hooks t)
         (root (or eprof-flamegraph--root eprof-flamegraph--top)))
     (erase-buffer)
+    (when eprof-flamegraph-prepare-function
+      (let ((win (get-buffer-window (current-buffer) t)))
+        (funcall eprof-flamegraph-prepare-function
+                 (unless eprof-flamegraph--root
+                   (eprof-flamegraph--canvas-width
+                    win (eprof-flamegraph--char-width win))))))
     (pcase-let ((`(,frames ,_total ,max-depth)
                  (eprof-flamegraph--frames root)))
       (eprof-flamegraph--render-text frames max-depth))
@@ -1251,7 +1275,7 @@ since this runs before that relocation happens."
 (cl-defun eprof-flamegraph-show (top &key (unit "samples") (title "Profile")
                                buffer directory orientation
                                color-function describe-function
-                               find-source-function
+                               find-source-function prepare-function
                                (display #'pop-to-buffer)
                                (sort t)
                                profiler-el-calls)
@@ -1274,6 +1298,7 @@ ORIENTATION overrides `eprof-flamegraph-orientation' in this buffer.
 COLOR-FUNCTION, DESCRIBE-FUNCTION and FIND-SOURCE-FUNCTION set
   `eprof-flamegraph-color-function', `eprof-flamegraph-describe-function' and
   `eprof-flamegraph-find-source-function' in this buffer.
+PREPARE-FUNCTION sets `eprof-flamegraph-prepare-function'.
 SORT, if nil, keeps each node's children in the order given instead of
   sorting them by decreasing count.  Children in time order draw a
   stack chart: a timeline whose boxes are calls.  Nodes whose entry is
@@ -1301,6 +1326,7 @@ PROFILER-EL-CALLS means entries come from profiler.el."
             eprof-flamegraph-color-function color-function
             eprof-flamegraph-describe-function describe-function
             eprof-flamegraph-find-source-function find-source-function
+            eprof-flamegraph-prepare-function prepare-function
             eprof-flamegraph--grand-total
             (max 1 (apply #'+ (mapcar #'profiler-calltree-count
                                       (profiler-calltree-children top)))))

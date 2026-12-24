@@ -2147,6 +2147,118 @@ Its menu is its own."
                     (should (equal (buffer-string) text)))))))
         (eprof-tests--kill-buffers)))))
 
+(defun eprof-tests--crowded-state ()
+  "Return the state of a profile with too many calls to draw them all.
+Every other millisecond of its second, M calls A, which calls B, and
+otherwise C.  Then M calls A for another second."
+  (let ((samples (append (cl-loop for i below 1000
+                                  collect (if (cl-evenp i) 2 3))
+                         (make-list 1000 1))))
+    (eprof--make-state
+     (eprof-parse-profile
+      (list :mode :time :interval 0.001 :threads '("t")
+            :functions '(("M" nil :lisp) ("A" nil :lisp) ("B" nil :lisp)
+                         ("C" nil :lisp))
+            ;; m, m a, m a b, m c
+            :stacks '((0 nil) (1 0) (2 1) (3 0))
+            :samples '((1 0 1000) (2 0 500) (3 0 500))
+            :timeline (mapcar (lambda (stack) (list stack 0 1)) samples)
+            :wall-times (cl-loop for i from 1 to 2000 collect (* 1000 i))))
+     nil)))
+
+(defun eprof-tests--graph-size ()
+  "Return how many nodes the current buffer's graph has, without gaps."
+  (length (car (eprof-flamegraph--frames eprof-flamegraph--top))))
+
+(ert-deftest eprof-chart-narrow-calls ()
+  "The stack chart leaves out the calls that are too narrow to draw.
+They are back when they fit, and marks go to the nearest caller drawn."
+  (let ((state (eprof-tests--crowded-state))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (with-current-buffer (eprof--show 'stack-chart state)
+              (delete-other-windows)
+              (let* ((window (get-buffer-window))
+                     (drawn (length eprof-flamegraph--frame-positions))
+                     (text (buffer-string))
+                     (nodes (lambda (positions)
+                              (mapcar (lambda (pos)
+                                        (save-excursion
+                                          (goto-char pos)
+                                          (eprof-flamegraph-node-at-point)))
+                                      (append positions nil))))
+                     (before (funcall nodes eprof-flamegraph--frame-positions))
+                     ;; A call that is not drawn.
+                     (time (cl-loop
+                            for (time . leaf) in eprof--chart-leaves
+                            unless (memq (eprof--chart-calltree leaf) before)
+                            return time))
+                     (hidden (eprof--chart-nodes time)))
+                ;; Only those drawn are in it, and the time is the same.
+                (should (< drawn 500))
+                (should (= (eprof-tests--graph-size) drawn))
+                (should (= eprof-flamegraph--grand-total
+                           (let ((range (eprof--chart-range state)))
+                             (- (cdr range) (car range)))))
+                (should (= (cl-loop for node in (profiler-calltree-children
+                                                 (car hidden))
+                                    sum (profiler-calltree-count node))
+                           (profiler-calltree-count (car hidden))))
+                ;; It is known, and its caller is marked instead.
+                (should (> (length hidden) 1))
+                (should (equal (profiler-calltree-entry (car hidden)) "M"))
+                (eprof--graph-show-node hidden)
+                (should (eq (eprof-flamegraph-node-at-point) (car hidden)))
+                (should (= (length eprof--spot-overlays) 1))
+                ;; So it is if selected.  B is in A in M.
+                (eprof--select state '(2 1 0))
+                (should (eprof--graph-mark-selection))
+                ;; Wider, the calls are there, with the marks.
+                (let ((width eprof-flamegraph-width))
+                  (setq-local eprof-flamegraph-width 5000)
+                  (eprof--graph-redraw)
+                  (should (= (eprof-tests--graph-size) 1500))
+                  (should (= (eprof-tests--graph-size)
+                             (length eprof-flamegraph--frame-positions)))
+                  (let ((after (funcall nodes
+                                        eprof-flamegraph--frame-positions)))
+                    ;; The same nodes, and more.
+                    (should (cl-every (lambda (node) (memq node after)) before))
+                    (should (memq (car (last hidden)) after)))
+                  (should (= (length eprof--spot-overlays) (length hidden)))
+                  ;; Narrow again, it is as it was.
+                  (setq-local eprof-flamegraph-width width)
+                  (eprof--graph-redraw)
+                  (should (= (eprof-tests--graph-size) drawn))
+                  (should (equal (buffer-string) text)))
+                ;; Zooming in time draws them.
+                (eprof--set-ranges '((100000 . 110000)))
+                (should (window-live-p window))
+                (should (string-match-p "B" (buffer-string)))
+                (should (= (eprof-tests--graph-size) 16)))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-less-gc ()
+  "Views are drawn with less garbage collection, which is as before after."
+  (let ((state (eprof-tests--timed-state))
+        (gc-cons-percentage 0.1)
+        (during nil))
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'eprof--tree-refresh)
+                     (lambda () (setq during gc-cons-percentage))))
+            (eprof--show 'tree state)
+            (should (= during 1.0))
+            (should (= gc-cons-percentage 0.1))
+            ;; Not more than whoever wants even less.
+            (let ((gc-cons-percentage 3.0))
+              (eprof--show 'tree state)
+              (should (= during 3.0))))
+        (eprof-tests--kill-buffers)))))
+
 (ert-deftest eprof-function-list ()
   "The function list shows callers and callees only when asked to."
   (let ((state (eprof--make-state (eprof-tests--profile) nil))

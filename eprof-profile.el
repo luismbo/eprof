@@ -32,6 +32,17 @@
 (defvar eprof-breadcrumb-name-width)
 (defvar eprof-downcase-names)
 
+;;;;; Garbage collection
+
+(defmacro eprof--with-less-gc (&rest body)
+  "Evaluate BODY, collecting garbage only once the heap has doubled.
+Reading a profile and drawing its views make many objects, most of them
+in use until the end, so collecting them often is slow and frees little.
+This leaves the garbage collection of other programs as it was."
+  (declare (indent 0) (debug t))
+  `(let ((gc-cons-percentage (max gc-cons-percentage 1.0)))
+     ,@body))
+
 ;;;;; Profile data
 
 (cl-defstruct (eprof-profile
