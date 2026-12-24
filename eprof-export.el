@@ -485,6 +485,19 @@ whatever the views show."
     "yellow")
   "The colors that the Firefox Profiler can draw counters with.")
 
+(defconst eprof--firefox-byte-rate-rows
+  (cl-flet ((row (source unit label &rest more)
+              `((type . "value") (source . ,source)
+                (format . ((unit . ,unit))) (label . ,label) ,@more)))
+    (vector (row "rate" "bytes-per-second" "Rate for this sample")
+            (row "sample-number" "number" "Operations since the previous sample")
+            '((type . "separator"))
+            (row "count-range" "bytes" "Total in the visible range")
+            (row "selection-total" "bytes" "Total in the current selection"
+                 '(requiresPreviewSelection . t))))
+  "The rows of the Firefox Profiler's tooltips for rates of bytes.
+It leaves out that of operations for counters without `numbers'.")
+
 (defun eprof--firefox-counters (profile threads)
   "Return the counters of PROFILE in the Firefox Profiler's format.
 THREADS are the indexes of the threads exported, in order.  A counter
@@ -540,7 +553,11 @@ of samples are unknown, as they then don't line up with those exported."
              (markerSchemaLocation . ,(if (eq unit :bytes) "timeline-memory"
                                         :null))
              (sortWeight . ,(if (eq unit :bytes) 20 50))
-             (label . ,(eprof-counter-name counter))))))))))
+             (label . ,(eprof-counter-name counter))
+             ;; Without this, since version 63, it goes by the category,
+             ;; and shows counters of "Other" as numbers without units.
+             ,@(when (and (eq kind :rate) (eq unit :bytes))
+                 `((tooltipRows . ,eprof--firefox-byte-rate-rows)))))))))))
 
 (defun eprof--firefox-json (state)
   "Return STATE's profile as JSON for the Firefox Profiler, in UTF-8.

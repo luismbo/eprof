@@ -360,6 +360,27 @@ that isn't there.")
                        ("processCPU" "CPU" "10" 0 [1.0 2.0] [5 7] nil
                         "line-rate" "percent" "Process CPU")))))))
 
+(ert-deftest eprof-firefox-byte-rates ()
+  "Rates of bytes are exported with their unit, for tooltips too."
+  (skip-unless (featurep 'let-alist))
+  (let ((profile (eprof-firefox-tests--with-counters)))
+    (setf (eprof-profile-counters profile)
+          (vector (eprof--make-counter :name "Allocation" :kind :rate
+                                       :unit :bytes :thread 0
+                                       :times [1000 2000] :counts [5 7])))
+    (let-alist (aref (alist-get 'counters
+                                (eprof--firefox-profile
+                                 (eprof--make-state profile nil)))
+                     0)
+      (should (equal .display.graphType "line-rate"))
+      (should (equal .display.unit "bytes"))
+      (should (equal (mapcar (lambda (row)
+                               (let-alist row (list .source .format.unit)))
+                             .display.tooltipRows)
+                     '(("rate" "bytes-per-second") ("sample-number" "number")
+                       (nil nil) ("count-range" "bytes")
+                       ("selection-total" "bytes")))))))
+
 (provide 'eprof-firefox-tests)
 
 ;;; eprof-firefox-tests.el ends here
