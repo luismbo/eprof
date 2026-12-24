@@ -232,7 +232,7 @@ relative to DIRECTORY."
         (builder (eprof-import--make-builder))
         (found '()))                    ; (TIME THREAD STACK), reversed
     (cl-flet
-        ((frame-id (frame caller-group)
+        ((add-frame (frame caller-group)
            (pcase-let ((`(,name ,group ,kind ,place) frame))
              (or (gethash frame frame-ids)
                  (let* ((inlined (eq group 'inlined))
@@ -265,7 +265,7 @@ relative to DIRECTORY."
             (dolist (frame (or frames '(("[no stack]" nil :unknown nil))))
               (unless (eq (nth 1 frame) 'inlined) (setq group (nth 1 frame)))
               (setq stack (eprof-import--add-stack
-                           builder stack (frame-id frame group))))
+                           builder stack (add-frame frame group))))
             (push (list time (car entry) stack) found)))))
     (setq found (nreverse found))
     (let* ((timed (cl-every #'car found))

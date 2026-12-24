@@ -1777,9 +1777,12 @@ in the view that the menu was opened from."
           :transient t)))
 
 (defun eprof--define-menus ()
-  "Define the transient menus, unless they are."
+  "Define the transient menus, if they are not defined yet.
+Signal an error if transient is not available."
   (unless (fboundp 'eprof--menu)
-    (require 'transient)
+    (require 'transient nil t)
+    (unless (fboundp 'transient-define-prefix)
+      (user-error "The menus need the transient package"))
     (eval
      `(progn
         (transient-define-prefix eprof--transform-menu ()
