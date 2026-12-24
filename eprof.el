@@ -909,7 +909,7 @@ See `eprof-state-ranges'."
   (let ((state (eprof--state)))
     (setf (eprof-state-preview state) nil
           (eprof-state-ranges state) ranges)
-    (eprof--invalidate)))
+    (eprof--invalidate t)))
 
 (defun eprof--pop-range ()
   "Undo the timeline's selection, or else its last zoom.
@@ -1251,11 +1251,14 @@ shows them"
                  (eprof-state-profile eprof--state) selected))
       (format "%s · " label))))
 
-(defun eprof--invalidate ()
-  "Forget the cached samples and update every profile view."
+(defun eprof--invalidate (&optional keep-chart)
+  "Forget the cached samples and update every profile view.
+If KEEP-CHART, only the time range changed, which the `eprof-chart' does
+not depend on."
   (let ((state (eprof--state)))
-    (setf (eprof-state-samples state) :none
-          (eprof-state-chart state) :none))
+    (setf (eprof-state-samples state) :none)
+    (unless keep-chart
+      (setf (eprof-state-chart state) :none)))
   (eprof--refresh-all))
 
 (defun eprof--refresh-all (&optional all)
@@ -2789,8 +2792,7 @@ In the graphs of callers and callees, zoom into it."
     (eprof-flamegraph-zoom event)))
 (declare-function eprof-flamegraph--draw "eprof-flamegraph"
                   (&optional point))
-(declare-function eprof-flamegraph--drawn-p "eprof-flamegraph"
-                  (start width total-px))
+(declare-function eprof-flamegraph--frame "eprof-flamegraph" t t)
 
 (defvar-local eprof--graph-width nil
   "The width, in pixels, of the window that the graph was drawn for.")
@@ -2924,11 +2926,8 @@ frames that do not match the search, if any, are grey."
               ((eq (eprof--function-kind profile f) :unknown)
                "#b8b8b8"))))))
 
-(defvar eprof--chart-leaves)
-
-(defun eprof--graph-title (state root)
-  "Return the title of the graph of STATE in the current buffer.
-ROOT is the root of its tree."
+(defun eprof--graph-title (state)
+  "Return the title of the graph of STATE in the current buffer."
   (let* ((window (get-buffer-window (current-buffer)))
          ;; Leave room for what eprof-flamegraph adds to the title.
          (width (and window (- (window-total-width window) 36))))
@@ -2945,7 +2944,7 @@ ROOT is the root of its tree."
          (concat (eprof--header-menu "Stack chart" 'view) " · "
                  (eprof--breadcrumbs state (and width (- width 34))
                                      (eprof--timeline-thread state))
-                 (and (eprof--chart-gaps-p root)
+                 (and (eprof--chart-gaps-p state)
                       (propertize " · gaps: no samples" 'face 'shadow))))
         (`callers (format "Callers of %s" (selected-name)))
         (`callees (format "Callees of %s" (selected-name)))))))
@@ -2975,14 +2974,7 @@ ROOT is the root of its tree."
   (let* ((state (eprof--state))
          (view eprof--view)
          (profile (eprof-state-profile state))
-         (chart (and (eq view 'stack-chart)
-                     (let ((range (eprof--chart-range state)))
-                       (eprof--stack-chart-tree
-                        (eprof--chart-samples state)
-                        range
-                        (eprof--pauses-between profile (car range)
-                                               (cdr range))))))
-         (root (if chart (car chart) (eprof--tree-build))))
+         (chart (eq view 'stack-chart)))
     ;; Before drawing, so that the hook that draws the rest runs, and the
     ;; chart lines up with the timeline at once.  Setting the major mode
     ;; kills local variables.
@@ -2995,10 +2987,10 @@ ROOT is the root of its tree."
       (let ((layout (eprof--strip-layout state)))
         (unless (equal layout eprof--chart-layout)
           (eprof--chart-set-layout layout))))
-    (when chart
-      (setq eprof--chart-leaves (cdr chart)))
     (eprof-flamegraph-show
-     (if chart (eprof--chart-calltree-top root) (eprof--calltree root))
+     (if chart
+         (eprof--chart-graph-start state)
+       (eprof--calltree (eprof--tree-build)))
      :buffer (current-buffer)
      :display nil
      :sort (not chart)
@@ -3006,13 +2998,12 @@ ROOT is the root of its tree."
                  ((eq (eprof-profile-unit profile) 'bytes)
                   #'eprof--format-bytes)
                  (t "samples"))
-     :title (eprof--graph-title state root)
+     :title (eprof--graph-title state)
      :orientation (pcase view
                     (`callers 'bottom-up)
                     (`flamegraph eprof-flame-graph-orientation)
                     (_ 'top-down))
-     :prepare-function (and chart
-                            (lambda (width) (eprof--chart-prepare root width)))
+     :frames-function (and chart #'eprof--chart-frames)
      :color-function (eprof--flamegraph-color-function)
      :describe-function
      (lambda (node) (eprof-describe-function (eprof--graph-function node)))
@@ -3048,84 +3039,72 @@ With prefix argument RELOAD, fetch it again first: see `eprof-reload'."
 
 ;;;;; Stack chart view
 
-(defvar-local eprof--chart-leaves nil
-  "The innermost node of each sample in the stack chart drawn.
-A list of (TIME . NODE) in order, where NODE is an `eprof-node'.")
+(cl-defstruct (eprof-chart-graph
+               (:constructor eprof--make-chart-graph (chart range top))
+               (:copier nil))
+  "The stack chart in a buffer: the time RANGE of the `eprof-chart' CHART.
+TOP is its root, as a `profiler-calltree'.  The calls drawn, or looked
+for, are in the hash table CALLS, by depth and index, so that point and
+what is highlighted can be found after drawing again.  NAMES is as for
+`eprof--calltree-entry'."
+  chart range top
+  (calls (make-hash-table :test 'equal))
+  (names (make-hash-table :test 'eql)))
 
-(defvar-local eprof--chart-calltrees nil
-  "What the calls of the stack chart became, as (NODES . NAMES).
-NODES is a hash table from `eprof-node's to `profiler-calltree's, and
-NAMES is as for `eprof--calltree-entry'.  A long profile has many more
-calls than can be seen, so they are made when needed, and then kept, so
-that point and what is highlighted can be found after drawing again.")
+(defvar-local eprof--chart-graph nil
+  "The `eprof-chart-graph' of the stack chart in the current buffer.")
 
-(defun eprof--chart-calltree-top (root)
-  "Return the top of the graph of the stack chart ROOT.
-`eprof--chart-prepare' adds the calls that can be seen to it."
+(defun eprof--chart-graph-start (state)
+  "Make the current buffer's graph one of STATE's stack chart.
+Return its root, a `profiler-calltree' with just the time shown."
   (require 'profiler)
   (let ((top (profiler-make-calltree))
-        (nodes (make-hash-table :test 'eq)))
-    ;; Its length is needed before drawing.
+        (range (eprof--chart-range state)))
     (setf (profiler-calltree-children top)
-          (list (profiler-make-calltree :count (eprof--chart-length root)
+          (list (profiler-make-calltree :count (- (cdr range) (car range))
                                         :parent top)))
-    (puthash root top nodes)
-    (setq eprof--chart-calltrees (cons nodes (make-hash-table :test 'eql)))
+    (setq eprof--chart-graph
+          (eprof--make-chart-graph (eprof--chart state) range top))
     top))
 
-(defun eprof--chart-length (root)
-  "Return the time that the calls and gaps of the stack chart ROOT take."
-  (cl-loop for node in (eprof-node-children root)
-           sum (eprof-node-total node)))
+(defun eprof--chart-calltree (depth index)
+  "Return the `profiler-calltree' of a call of the stack chart.
+It is number INDEX of those at DEPTH."
+  (let* ((graph eprof--chart-graph)
+         (calls (eprof-chart-graph-calls graph))
+         (key (cons depth index)))
+    (or (gethash key calls)
+        (pcase-let* ((chart (eprof-chart-graph-chart graph))
+                     (`(,from . ,to) (eprof-chart-graph-range graph))
+                     (`(,starts ,ends ,functions)
+                      (aref (eprof-chart-rows chart) depth))
+                     (start (aref starts index)))
+          (puthash key
+                   (profiler-make-calltree
+                    :entry (eprof--calltree-entry
+                            (eprof--profile) (aref functions index)
+                            (eprof-chart-graph-names graph))
+                    :count (- (min to (aref ends index)) (max from start))
+                    :parent (if (= depth 0)
+                                (eprof-chart-graph-top graph)
+                              (eprof--chart-calltree
+                               (1- depth)
+                               (eprof--chart-call-at chart (1- depth)
+                                                     start))))
+                   calls)))))
 
-(defun eprof--chart-calltree (node)
-  "Return what NODE, of the stack chart, is in its graph."
-  (let ((nodes (car eprof--chart-calltrees))
-        (path '()))
-    (while (not (gethash node nodes))
-      (push node path)
-      (setq node (eprof-node-parent node)))
-    (let ((calltree (gethash node nodes)))
-      (dolist (node path calltree)
-        (setq calltree
-              (puthash node
-                       (profiler-make-calltree
-                        :entry (eprof--calltree-entry
-                                (eprof--profile) (eprof-node-func node)
-                                (cdr eprof--chart-calltrees))
-                        :count (eprof-node-total node)
-                        :parent calltree)
-                       nodes))))))
-
-(defun eprof--chart-prepare (root width)
-  "Give the graph the calls of the stack chart ROOT that can be seen.
-WIDTH is that of the graph in pixels, or nil to give it them all.  The
-calls that cover no pixel become gaps, one for all that are together."
-  (let ((total (float (max 1 (eprof--chart-length root))))
-        (todo (list (cons root 0))))
-    (while todo
-      (let* ((item (pop todo))
-             (calltree (eprof--chart-calltree (car item)))
-             (start (cdr item))
-             (gap nil)
-             (children '()))
-        (dolist (child (eprof-node-children (car item)))
-          (let ((time (eprof-node-total child)))
-            (cond
-             ((and (eprof-node-func child)
-                   (or (null width)
-                       (eprof-flamegraph--drawn-p
-                        (/ start total) (/ time total) width)))
-              (setq gap nil)
-              (push (eprof--chart-calltree child) children)
-              (when (eprof-node-children child)
-                (push (cons child start) todo)))
-             (gap (cl-incf (profiler-calltree-count gap) time))
-             (t (setq gap (profiler-make-calltree :count time
-                                                  :parent calltree))
-                (push gap children)))
-            (cl-incf start time)))
-        (setf (profiler-calltree-children calltree) (nreverse children))))))
+(defun eprof--chart-frames (width)
+  "Return the frames of the stack chart to draw in WIDTH pixels.
+This is an `eprof-flamegraph-frames-function'."
+  (cl-loop for (depth index start length)
+           in (eprof--chart-visible (eprof-chart-graph-chart
+                                     eprof--chart-graph)
+                                    (eprof-chart-graph-range
+                                     eprof--chart-graph)
+                                    width)
+           collect (eprof-flamegraph--frame
+                    :node (eprof--chart-calltree depth index)
+                    :depth depth :start start :width length)))
 
 (defvar-local eprof--chart-layout nil
   "The (MARGIN . COLUMNS) that the stack chart is drawn with, or nil.
@@ -3133,12 +3112,11 @@ See `eprof--chart-align'.")
 
 (defvar eprof-flamegraph-width)
 
-(defun eprof--chart-gaps-p (root)
-  "Whether the stack chart ROOT has gaps worth mentioning."
-  (> (cl-loop for child in (eprof-node-children root)
-              unless (eprof-node-func child)
-              sum (eprof-node-total child))
-     (* 0.01 (eprof-node-total root))))
+(defun eprof--chart-gaps-p (state)
+  "Whether STATE's stack chart has gaps worth mentioning."
+  (let ((range (eprof--chart-range state)))
+    (> (eprof--chart-idle-time (eprof--chart state) range)
+       (* 0.01 (- (cdr range) (car range))))))
 
 (defun eprof--chart-set-layout (layout)
   "Give the current buffer's stack chart the LAYOUT (MARGIN . COLUMNS).
@@ -4727,7 +4705,7 @@ The views follow after a short pause."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((deactivate-mark nil))
-        (eprof--invalidate)))))
+        (eprof--invalidate t)))))
 
 (defun eprof--strip-post-command ()
   "Keep point on the threads and counters, and mark the spot it moved to.
@@ -5009,13 +4987,15 @@ go to the function that was running."
 (defun eprof--chart-nodes (time)
   "Return the nodes of the stack chart's sample at TIME, outermost first.
 Return nil if the chart doesn't show that sample."
-  (let* ((leaf (cdr (assoc time eprof--chart-leaves)))
-         (node (and leaf (eprof--chart-calltree leaf)))
-         (nodes '()))
-    (while (and node (profiler-calltree-entry node))
-      (push node nodes)
-      (setq node (profiler-calltree-parent node)))
-    nodes))
+  (let ((sample (cl-find time (eprof--chart-samples (eprof--state))
+                         :key #'cl-fourth)))
+    (when sample
+      (cl-loop for depth below (length (car sample))
+               collect (eprof--chart-calltree
+                        depth
+                        (eprof--chart-call-at
+                         (eprof-chart-graph-chart eprof--chart-graph)
+                         depth (nth 1 sample)))))))
 
 (defun eprof--calltree-key (node)
   "Return the key of NODE, a node of a flame graph, as in the call tree.
@@ -5722,7 +5702,7 @@ is the most that can be selected."
                     "That is before the start of the selection")))
     (eprof--strip-cancel-update)
     (setf (eprof-state-preview state) (cons from to))
-    (eprof--invalidate)
+    (eprof--invalidate t)
     (message "Selected %s, %s; %s undoes it"
              (eprof--format-time (- to from))
              (eprof--range-label profile (cons from to))

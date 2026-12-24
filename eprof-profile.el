@@ -409,7 +409,7 @@ first.  FILTER and SEARCH are strings or nil.  HIDE is non-nil if the
 frames that the profile can hide are hidden: see
 `eprof-toggle-hidden-frames'.  SELECTED is the function
 whose callers and callees are shown.  SAMPLES and CHART cache the
-transformed samples and the stack chart's.  NAME names the profile's buffers:
+transformed samples and the `eprof-chart'.  NAME names the profile's buffers:
 see `eprof--buffer-name'.  TREE is the call tree's expanded nodes
 and point, kept while other views are shown: see
 `eprof--set-view'.  RANGES are the time ranges zoomed into in the
@@ -1002,10 +1002,19 @@ Only sampling by wall-clock time tells, as it samples idle threads too."
   (or (eprof--range state)
       (eprof--full-range (eprof-state-profile state))))
 
-(defun eprof--chart-samples (state)
-  "Return the samples shown in STATE's stack chart, in order.
-They are those of `eprof--timeline-thread', as a list of
-\(STACK START END TIME): see `eprof--thread-samples-between'."
+(cl-defstruct (eprof-chart
+               (:constructor eprof--make-chart (samples rows))
+               (:copier nil))
+  "The calls of a thread over time, as the stack chart draws them.
+SAMPLES are those of the whole profile, as a list of (STACK START END
+TIME): see `eprof--thread-samples-between'.  ROWS is a vector with the
+calls at each depth, outermost first: see `eprof--chart-rows'."
+  samples rows)
+
+(defun eprof--chart (state)
+  "Return the `eprof-chart' of `eprof--timeline-thread' in STATE.
+It has the whole profile, whatever the time range, so that it does not
+have to be made again to show another."
   (if (not (eq (eprof-state-chart state) :none))
       (eprof-state-chart state)
     (setf (eprof-state-chart state)
@@ -1013,7 +1022,7 @@ They are those of `eprof--timeline-thread', as a list of
                  (thread (eprof--timeline-thread state))
                  (kept (eprof--kept-times state))
                  (samples (eprof--thread-samples-between
-                           profile thread (eprof--chart-range state))))
+                           profile thread '(-1.0e+INF . 1.0e+INF))))
             (when kept
               (setq samples
                     (cl-loop
@@ -1023,11 +1032,27 @@ They are those of `eprof--timeline-thread', as a list of
                      for to = (and range (min end (cdr range)))
                      when (and range (< from to))
                      collect (list stack from to time))))
-            (eprof--view-samples
-             state
-             (vconcat (mapcar (lambda (sample)
-                                (vector (car sample) thread (cdr sample)))
-                              samples)))))))
+            (setq samples
+                  (eprof--view-samples
+                   state
+                   (vconcat (mapcar (lambda (sample)
+                                      (vector (car sample) thread
+                                              (cdr sample)))
+                                    samples))))
+            (eprof--make-chart
+             samples (eprof--chart-rows samples (eprof--pauses profile)))))))
+
+(defun eprof--chart-samples (state)
+  "Return the samples shown in STATE's stack chart, in order.
+They are those of `eprof--timeline-thread', as a list of
+\(STACK START END TIME), cut to the time range shown."
+  (cl-loop with (from . to) = (eprof--chart-range state)
+           for sample in (eprof-chart-samples (eprof--chart state))
+           for (stack start end time) = sample
+           when (and (< start to) (> end from))
+           collect (if (and (<= from start) (<= end to))
+                       sample
+                     (list stack (max start from) (min end to) time))))
 
 (defun eprof--samples-total (samples)
   (let ((total 0))
@@ -1041,12 +1066,8 @@ They are those of `eprof--timeline-thread', as a list of
                (:copier nil))
   "A call tree node.  FUNC is a function id (nil at the root), TOTAL
 the samples with the node on the stack, SELF those where it is the
-innermost frame, and CHILDREN a list sorted by decreasing TOTAL.
-
-In a stack chart, a node is a call from time START to END, TOTAL is the
-time between them, and CHILDREN are in order.  Those with no FUNC are
-gaps between the calls, and those whose FUNC is `:gc' are GC pauses."
-  func parent (total 0) (self 0) children start end)
+innermost frame, and CHILDREN a list sorted by decreasing TOTAL."
+  func parent (total 0) (self 0) children)
 
 (defun eprof--node-child (node f)
   "Return the child of NODE for function F, making it if needed.
@@ -1133,79 +1154,143 @@ Each sample with F on its stack is counted from F's outermost frame."
             when i collect (cons (cl-subseq stack 0 (1+ i)) count))
    t))
 
-(defun eprof--stack-chart-tree (samples range &optional pauses)
-  "Build the call tree of a stack chart of the time RANGE.
-PAUSES are the GC pauses in it, a list of time ranges.
-SAMPLES are as returned by `eprof--chart-samples'.  Samples with
-no time between them share the nodes of the frames their stacks have in
-common, so each node is one call.  Return (ROOT . LEAVES), where LEAVES
-is a list of (TIME . NODE) with the innermost node of each sample."
-  (let ((root (eprof--make-node nil nil))
-        (nodes '())
-        (leaves '())
-        (path [])
-        (last nil))
-    (setf (eprof-node-start root) (car range)
-          (eprof-node-end root) (cdr range))
-    (cl-flet ((add (f parent start)
-                ;; Children are reversed for now.
-                (let* ((previous (car (eprof-node-children parent)))
-                       (free (if previous
-                                 (eprof-node-end previous)
-                               (eprof-node-start parent))))
-                  (cl-flet ((fill (f start end)
-                              (when (< start end)
-                                (let ((gap (eprof--make-node f parent)))
-                                  (setf (eprof-node-start gap) start
-                                        (eprof-node-end gap) end)
-                                  (push gap (eprof-node-children parent))
-                                  (push gap nodes)))))
-                    ;; No call goes on through a GC in the chart, so they
-                    ;; are all at the top.
-                    (when (eq parent root)
-                      (while (and pauses (<= (cdr (car pauses)) start))
-                        (let ((pause (pop pauses)))
-                          (fill nil free (car pause))
-                          (fill :gc (max free (car pause)) (cdr pause))
-                          (setq free (max free (cdr pause))))))
-                    (fill nil free start)))
-                (when f
-                  (let ((node (eprof--make-node f parent)))
-                    (setf (eprof-node-start node) start)
-                    (push node (eprof-node-children parent))
-                    (push node nodes)
-                    node))))
+;; A long profile has very many calls, so they are not objects of their
+;; own, but indices into vectors of numbers.  These take less memory, are
+;; quick to collect as garbage, and finding what is at some time does not
+;; need to look at every call.
+
+(defun eprof--chart-rows (samples pauses)
+  "Return the calls of the stack chart of SAMPLES, by depth.
+SAMPLES are those of an `eprof-chart', and PAUSES as `eprof--pauses'
+returns them.  Samples with no time between them share the calls that
+their stacks have in common.  No call goes on through a GC.
+
+The result is a vector of (STARTS ENDS FUNCTIONS), each a vector with an
+element for each call at that depth, in order.  They do not overlap, and
+a call is inside one of the row before.  GC pauses are in the first row,
+and their function is `:gc'."
+  (let* ((depths (cl-loop with most = 1
+                          for (stack) in samples
+                          do (setq most (max most (length stack)))
+                          finally return most))
+         ;; Lists, reversed for now.
+         (starts (make-vector depths nil))
+         (ends (make-vector depths nil))
+         (functions (make-vector depths nil))
+         (path [])
+         (last nil)
+         (npauses (length pauses))
+         (pause 0))
+    (cl-flet ((add-pauses (time)
+                ;; Those that ended by TIME, or all if nil.
+                (while (and (< pause npauses)
+                            (or (null time)
+                                (<= (cdr (aref pauses pause)) time)))
+                  (push (car (aref pauses pause)) (aref starts 0))
+                  (push (cdr (aref pauses pause)) (aref ends 0))
+                  (push :gc (aref functions 0))
+                  (setq pause (1+ pause)))))
       (cl-loop
-       for (stack start end time) in samples
+       for (stack start end) in samples
        do (let ((n (length stack))
                 (common 0))
             (when (eql start last)
               (while (and (< common n) (< common (length path))
-                          (eql (aref stack common)
-                               (eprof-node-func (aref path common))))
+                          (eql (aref stack common) (aref path common)))
                 (setq common (1+ common))))
-            (unless (= common n (length path))
-              (let ((new (make-vector n nil)))
-                (dotimes (k n)
-                  (aset new k
-                        (if (< k common)
-                            (aref path k)
-                          (add (aref stack k)
-                               (if (zerop k) root (aref new (1- k)))
-                               start))))
-                (setq path new)))
-            (cl-loop for node across path
-                     do (setf (eprof-node-end node) end))
-            (push (cons time (aref path (1- n))) leaves)
-            (setq last end)))
-      ;; What is left after the last sample.
-      (add nil root (cdr range)))
-    (dolist (node (cons root nodes))
-      (setf (eprof-node-total node) (- (eprof-node-end node)
-                                             (eprof-node-start node))
-            (eprof-node-children node)
-            (nreverse (eprof-node-children node))))
-    (cons root (nreverse leaves))))
+            (cl-loop for depth from common below (length path)
+                     do (push last (aref ends depth)))
+            (when (= common 0)
+              (add-pauses start))
+            (cl-loop for depth from common below n
+                     do (push start (aref starts depth))
+                     (push (aref stack depth) (aref functions depth)))
+            (setq path stack
+                  last end)))
+      (dotimes (depth (length path))
+        (push last (aref ends depth)))
+      (add-pauses nil))
+    (cl-flet ((column (lists depth) (vconcat (nreverse (aref lists depth)))))
+      (vconcat (cl-loop for depth below depths
+                        collect (list (column starts depth)
+                                      (column ends depth)
+                                      (column functions depth)))))))
+
+(defun eprof--row-index (ends time &optional from)
+  "Return the index of the first call that ends after TIME.
+ENDS is when those of a row end.  Return its length if there is none.
+FROM is an index that is not after it, and may be near."
+  (let* ((n (length ends))
+         (low (or from 0))
+         (high low)
+         (step 1))
+    (while (and (< high n) (<= (aref ends high) time))
+      (setq low (1+ high)
+            high (+ high step)
+            step (* 2 step)))
+    (setq high (min high n))
+    (while (< low high)
+      (let ((middle (/ (+ low high) 2)))
+        (if (<= (aref ends middle) time)
+            (setq low (1+ middle))
+          (setq high middle))))
+    low))
+
+(defun eprof--chart-call-at (chart depth time)
+  "Return the index of the call of CHART at DEPTH that was running at TIME.
+Return nil if there was none."
+  (when (< depth (length (eprof-chart-rows chart)))
+    (pcase-let* ((`(,starts ,ends ,_) (aref (eprof-chart-rows chart) depth))
+                 (i (eprof--row-index ends time)))
+      (and (< i (length ends))
+           (<= (aref starts i) time)
+           i))))
+
+(defun eprof--chart-idle-time (chart range)
+  "Return how much of the time RANGE has neither calls nor GCs in CHART."
+  (pcase-let ((`(,starts ,ends ,_) (aref (eprof-chart-rows chart) 0))
+              (`(,from . ,to) range))
+    (- to from
+       (cl-loop for i from (eprof--row-index ends from) below (length ends)
+                while (< (aref starts i) to)
+                sum (- (min to (aref ends i)) (max from (aref starts i)))))))
+
+(defun eprof--chart-visible (chart range width)
+  "Return the calls of CHART to draw to show RANGE in WIDTH pixels.
+The result is a list of (DEPTH INDEX START WIDTH), by depth and then
+time, where START and WIDTH are fractions of the time shown.
+
+A call is drawn from the pixel nearest its start to the one nearest its
+end, and not at all if they are the same.  So those drawn are the ones
+running in the middle of some pixel, and the time that this takes
+depends on the width, and hardly on how many calls there are."
+  (let* ((from (car range))
+         (to (cdr range))
+         (total (float (- to from)))
+         (visible '()))
+    (dotimes (depth (length (eprof-chart-rows chart)))
+      (pcase-let ((`(,starts ,ends ,_) (aref (eprof-chart-rows chart) depth))
+                  (i 0) (x 0))
+        (while (< x width)
+          ;; A little before the middle, for rounding errors.  What is
+          ;; found is checked.
+          (setq i (eprof--row-index
+                   ends (+ from (* total (/ (+ x 0.499999) width))) i))
+          (if (or (>= i (length ends)) (>= (aref starts i) to))
+              (setq x width)
+            (let* ((start (/ (- (max from (aref starts i)) from) total))
+                   (length (/ (- (min to (aref ends i))
+                                 (max from (aref starts i)))
+                              total))
+                   (left (round (* start width)))
+                   (right (round (* (+ start length) width))))
+              (if (< left right)
+                  (progn
+                    (push (list depth i start length) visible)
+                    (setq x right))
+                (setq x (max x left)))
+              (setq i (1+ i)))))))
+    (nreverse visible)))
 
 (defun eprof--function-table (samples nfunctions)
   "Return (SELF . TOTAL), two vectors of sample counts by function id.

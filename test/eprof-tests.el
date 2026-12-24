@@ -1608,13 +1608,30 @@ loaded profiles get buffers of their own."
                                  "not among the samples shown"))))))
         (eprof-tests--kill-buffers)))))
 
-(defun eprof-tests--chart (node)
-  "Return NODE of a stack chart as (FUNCTION START END CHILDREN...)."
-  (append (list (eprof-node-func node)
-                (eprof-node-start node)
-                (eprof-node-end node))
-          (mapcar #'eprof-tests--chart
-                  (eprof-node-children node))))
+(defun eprof-tests--chart (state)
+  "Return what STATE's stack chart shows, as (nil START END CHILDREN...).
+CHILDREN are calls, as (FUNCTION START END CHILDREN...), and the gaps
+between them, whose FUNCTION is nil."
+  (let ((rows (eprof-chart-rows (eprof--chart state))))
+    (cl-labels
+        ((inside (depth from to)
+           (when (< depth (length rows))
+             (let ((time from) (items '()))
+               (cl-loop
+                for start across (nth 0 (aref rows depth))
+                for end across (nth 1 (aref rows depth))
+                for f across (nth 2 (aref rows depth))
+                when (and (< start to) (> end from))
+                do (setq start (max start from) end (min end to))
+                (when (< time start) (push (list nil time start) items))
+                (push `(,f ,start ,end ,@(inside (1+ depth) start end)) items)
+                (setq time end))
+               ;; Only the calls, if they call nothing.
+               (when (and (< time to) (or items (= depth 0)))
+                 (push (list nil time to) items))
+               (nreverse items)))))
+      (pcase-let ((`(,from . ,to) (eprof--chart-range state)))
+        `(nil ,from ,to ,@(inside 0 from to))))))
 
 (defun eprof-tests--chart-state (mode wall-times cpu-times)
   "Return the state of a profile of one thread, sampled at WALL-TIMES.
@@ -1634,11 +1651,7 @@ Its stacks are m a b, m, m a, m a b, m b, m, m a."
 
 (ert-deftest eprof-stack-chart ()
   "Calls are placed by time, with gaps where there are no samples."
-  (cl-flet ((chart (state)
-              (eprof-tests--chart
-               (car (eprof--stack-chart-tree
-                     (eprof--chart-samples state)
-                     (eprof--chart-range state))))))
+  (cl-flet ((chart (state) (eprof-tests--chart state)))
     ;; No time is lost, and m's own time is where it was: the first
     ;; sample's time is before the range.
     (should (equal (chart (eprof-tests--chart-state
@@ -2070,8 +2083,13 @@ Its menu is its own."
                                          state 'timeline)))
                      (margin (buffer-local-value 'eprof--strip-label-width
                                                  strip))
-                     (calls (profiler-calltree-children
-                             eprof-flamegraph--top)))
+                     (calls (cl-loop
+                             for (depth index) in (eprof--chart-visible
+                                                   (eprof--chart state)
+                                                   (eprof--chart-range state)
+                                                   1000)
+                             when (= depth 0)
+                             collect (eprof--chart-calltree depth index))))
                 (should (string-match-p "· 140 ms" header-line-format))
                 (should (string-match-p "gaps: no samples" header-line-format))
                 (should (equal eprof--chart-layout
@@ -2080,14 +2098,14 @@ Its menu is its own."
                                       'eprof--strip-columns strip))))
                 (should (eql (car (window-margins)) margin))
                 (should (equal (mapcar #'profiler-calltree-entry calls)
-                               '("M" nil "M" nil)))
+                               '("M" "M")))
                 (cl-flet ((names (time)
                             (mapcar #'profiler-calltree-entry
                                     (eprof--chart-nodes time))))
                   (should (equal (names 20000) '("M")))
                   (should (equal (names 120000) '("M" "A" "B")))
                   (should (eq (car (eprof--chart-nodes 120000))
-                              (nth 2 calls)))
+                              (nth 1 calls)))
                   (should (equal (names 150000) '("M" "A"))))
                 ;; Gaps are not frames.
                 (goto-char (point-min))
@@ -2104,6 +2122,13 @@ Its menu is its own."
                 (should (string-match-p "· 7 samples" header-line-format)))))
         (eprof-tests--kill-buffers)))))
 
+(defun eprof-tests--graph-nodes ()
+  "Return the nodes of the frames drawn in the current buffer's graph."
+  (mapcar (lambda (pos)
+            (eprof-flamegraph-frame-node
+             (get-text-property pos 'eprof-flamegraph-frame)))
+          eprof-flamegraph--frame-positions))
+
 (ert-deftest eprof-graph-resize ()
   "Graphs follow the width of their window, keeping zoom and point."
   (let ((state (eprof-tests--timed-state))
@@ -2118,11 +2143,15 @@ Its menu is its own."
                   (select-window window)
                   (delete-other-windows)
                   (eprof--graph-resized window)
-                  (let* ((main (car (profiler-calltree-children
-                                     eprof-flamegraph--top)))
-                         (node (car (profiler-calltree-children main)))
+                  (let* ((frames (eprof-tests--graph-nodes))
+                         (main (cl-find eprof-flamegraph--top frames
+                                        :key #'profiler-calltree-parent))
+                         (node (cl-find main frames
+                                        :key #'profiler-calltree-parent))
+                         ;; The stack chart zooms in time instead.
+                         (root (and (eq view 'flamegraph) main))
                          (text (buffer-string)))
-                    (eprof-flamegraph--goto-root main)
+                    (eprof-flamegraph--goto-root root)
                     (eprof--graph-show-node (list main node))
                     (goto-char (cl-find node eprof-flamegraph--frame-positions
                                         :key (lambda (pos)
@@ -2132,7 +2161,7 @@ Its menu is its own."
                     (eprof--graph-resized window)
                     (should (eql eprof--graph-width
                                  (window-body-width window t)))
-                    (should (eq eprof-flamegraph--root main))
+                    (should (eq eprof-flamegraph--root root))
                     (should (eq (eprof-flamegraph-node-at-point) node))
                     (should (= (window-point window) (point)))
                     (should (cl-some #'overlay-buffer
@@ -2145,6 +2174,63 @@ Its menu is its own."
                     (delete-other-windows)
                     (eprof--graph-resized window)
                     (should (equal (buffer-string) text)))))))
+        (eprof-tests--kill-buffers)))))
+
+(ert-deftest eprof-chart-visible ()
+  "The calls drawn are those with a pixel, which are found by searching."
+  (cl-letf* ((random-state (cl-make-random-state 42))
+             ((symbol-function 'any) (lambda (n) (cl-random n random-state))))
+    (dotimes (_ 60)
+      (let* ((time 0)
+             (samples (cl-loop
+                       repeat 300
+                       for start = (+ time (if (= 0 (any 5)) (any 40) 0))
+                       do (setq time (+ start 1 (any 9)))
+                       collect (list (vconcat (cl-loop repeat (1+ (any 5))
+                                                       collect (any 2)))
+                                     start time time)))
+             (chart (eprof--make-chart samples
+                                       (eprof--chart-rows samples [])))
+             (from (any 500))
+             (range (cons from (+ from 1 (any time))))
+             (width (1+ (any 200))))
+        ;; The same as looking at all of them.
+        (should
+         (equal
+          (mapcar (lambda (call) (seq-take call 2))
+                  (eprof--chart-visible chart range width))
+          (cl-loop
+           with total = (float (- (cdr range) from))
+           for (starts ends _) across (eprof-chart-rows chart)
+           for depth from 0
+           nconc (cl-loop
+                  for i below (length starts)
+                  for start = (/ (- (max from (aref starts i)) from) total)
+                  for length = (/ (- (min (cdr range) (aref ends i))
+                                     (max from (aref starts i)))
+                                  total)
+                  when (and (> length 0)
+                            (< (round (* start width))
+                               (round (* (+ start length) width))))
+                  collect (list depth i)))))))))
+
+(ert-deftest eprof-chart-kept ()
+  "Another time range has the same `eprof-chart', and other calls do not."
+  (let ((state (eprof-tests--timed-state))
+        (eprof-show-timeline nil))
+    (save-window-excursion
+      (unwind-protect
+          (with-current-buffer (eprof--show 'stack-chart state)
+            (let ((chart (eprof--chart state)))
+              (eprof--set-ranges '((20000 . 30000)))
+              (should (eq (eprof--chart state) chart))
+              (eprof--set-ranges nil)
+              (should (eq (eprof--chart state) chart))
+              (eprof--push-transform '(focus-function 1))
+              (should-not (eq (eprof--chart state) chart))
+              (setq chart (eprof--chart state))
+              (eprof--set-thread 0)
+              (should-not (eq (eprof--chart state) chart))))
         (eprof-tests--kill-buffers)))))
 
 (defun eprof-tests--crowded-state ()
@@ -2166,10 +2252,6 @@ otherwise C.  Then M calls A for another second."
             :wall-times (cl-loop for i from 1 to 2000 collect (* 1000 i))))
      nil)))
 
-(defun eprof-tests--graph-size ()
-  "Return how many nodes the current buffer's graph has, without gaps."
-  (length (car (eprof-flamegraph--frames eprof-flamegraph--top))))
-
 (ert-deftest eprof-chart-narrow-calls ()
   "The stack chart leaves out the calls that are too narrow to draw.
 They are back when they fit, and marks go to the nearest caller drawn."
@@ -2181,32 +2263,18 @@ They are back when they fit, and marks go to the nearest caller drawn."
             (delete-other-windows)
             (with-current-buffer (eprof--show 'stack-chart state)
               (delete-other-windows)
-              (let* ((window (get-buffer-window))
-                     (drawn (length eprof-flamegraph--frame-positions))
-                     (text (buffer-string))
-                     (nodes (lambda (positions)
-                              (mapcar (lambda (pos)
-                                        (save-excursion
-                                          (goto-char pos)
-                                          (eprof-flamegraph-node-at-point)))
-                                      (append positions nil))))
-                     (before (funcall nodes eprof-flamegraph--frame-positions))
+              (let* ((text (buffer-string))
+                     (before (eprof-tests--graph-nodes))
                      ;; A call that is not drawn.
-                     (time (cl-loop
-                            for (time . leaf) in eprof--chart-leaves
-                            unless (memq (eprof--chart-calltree leaf) before)
-                            return time))
-                     (hidden (eprof--chart-nodes time)))
-                ;; Only those drawn are in it, and the time is the same.
-                (should (< drawn 500))
-                (should (= (eprof-tests--graph-size) drawn))
+                     (hidden (cl-loop
+                              for (_ _ _ time) in (eprof--chart-samples state)
+                              for nodes = (eprof--chart-nodes time)
+                              unless (memq (car (last nodes)) before)
+                              return nodes)))
+                (should (< (length before) 500))
                 (should (= eprof-flamegraph--grand-total
                            (let ((range (eprof--chart-range state)))
                              (- (cdr range) (car range)))))
-                (should (= (cl-loop for node in (profiler-calltree-children
-                                                 (car hidden))
-                                    sum (profiler-calltree-count node))
-                           (profiler-calltree-count (car hidden))))
                 ;; It is known, and its caller is marked instead.
                 (should (> (length hidden) 1))
                 (should (equal (profiler-calltree-entry (car hidden)) "M"))
@@ -2220,25 +2288,21 @@ They are back when they fit, and marks go to the nearest caller drawn."
                 (let ((width eprof-flamegraph-width))
                   (setq-local eprof-flamegraph-width 5000)
                   (eprof--graph-redraw)
-                  (should (= (eprof-tests--graph-size) 1500))
-                  (should (= (eprof-tests--graph-size)
-                             (length eprof-flamegraph--frame-positions)))
-                  (let ((after (funcall nodes
-                                        eprof-flamegraph--frame-positions)))
+                  (let ((after (eprof-tests--graph-nodes)))
                     ;; The same nodes, and more.
+                    (should (= (length after) 1500))
                     (should (cl-every (lambda (node) (memq node after)) before))
                     (should (memq (car (last hidden)) after)))
                   (should (= (length eprof--spot-overlays) (length hidden)))
                   ;; Narrow again, it is as it was.
                   (setq-local eprof-flamegraph-width width)
                   (eprof--graph-redraw)
-                  (should (= (eprof-tests--graph-size) drawn))
+                  (should (equal (eprof-tests--graph-nodes) before))
                   (should (equal (buffer-string) text)))
                 ;; Zooming in time draws them.
                 (eprof--set-ranges '((100000 . 110000)))
-                (should (window-live-p window))
                 (should (string-match-p "B" (buffer-string)))
-                (should (= (eprof-tests--graph-size) 16)))))
+                (should (= (length (eprof-tests--graph-nodes)) 16)))))
         (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-less-gc ()
@@ -2430,22 +2494,11 @@ They are back when they fit, and marks go to the nearest caller drawn."
 
 (ert-deftest eprof-chart-gc ()
   "The stack chart has a box for a GC, which ends the calls before it."
-  (let* ((profile (eprof-tests--marked-profile))
-         (root (car (eprof--stack-chart-tree
-                     (eprof--transform-samples
-                      profile
-                      :samples (vconcat
-                                (mapcar (lambda (sample)
-                                          (vector (car sample) 0 (cdr sample)))
-                                        (eprof--thread-samples-between
-                                         profile 0 '(0 . 120000)))))
-                     '(0 . 120000)
-                     (eprof--pauses-between profile 0 120000)))))
-    (should (equal (mapcar (lambda (node)
-                             (list (eprof-node-func node)
-                                   (eprof-node-start node)
-                                   (eprof-node-end node)))
-                           (eprof-node-children root))
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil)))
+    (setf (eprof-state-thread state) 0
+          (eprof-state-ranges state) '((0 . 120000)))
+    (should (equal (mapcar (lambda (call) (seq-take call 3))
+                           (nthcdr 3 (eprof-tests--chart state)))
                    '((0 0 32000) (:gc 32000 68000) (0 68000 100000)
                      (nil 100000 120000))))))
 
@@ -2728,7 +2781,7 @@ They are back when they fit, and marks go to the nearest caller drawn."
                                         (eprof--breadcrumbs state)))
                 (should-error (eprof-marker-keep-samples) :type 'user-error)
                 (with-current-buffer (eprof--show 'stack-chart state)
-                  (should eprof--chart-leaves))
+                  (should (eprof--chart-samples state)))
                 (eprof--show 'tree state)
                 (with-current-buffer (eprof--show view state)
                   (eprof-pop-transform)
