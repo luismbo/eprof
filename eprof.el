@@ -5343,12 +5343,13 @@ Only the names of traced Common Lisp functions have packages: see
             (eprof--range-label profile (cons start (max end (1+ start))))
             (eprof--marker-details marker))))
 
-(defun eprof--markers (state &optional thread)
+(defun eprof--markers (state &optional thread whole)
   "Return the markers that STATE's views show, in order.
-They are those in its time range and thread, or THREAD if given, that
-match the search, if any.  GCs are in every thread, as they stop them all."
+They are those in its time range, or of any time if WHOLE, and in its
+thread, or THREAD if given, that match the search, if any.  GCs are in
+every thread, as they stop them all."
   (let* ((profile (eprof-state-profile state))
-         (range (eprof--range state))
+         (range (and (not whole) (eprof--range state)))
          (thread (or thread (eprof-state-thread state)))
          (search (eprof-state-search state))
          (matcher (and search (eprof--marker-matcher search))))
@@ -5380,9 +5381,20 @@ match the search, if any.  GCs are in every thread, as they stop them all."
 
 ;;; Drawing intervals
 
+(defun eprof--marker-row (profile markers)
+  "Return the row of MARKERS of PROFILE, a list in order, not overlapping.
+It is (STARTS ENDS MARKERS), all vectors, as those of
+`eprof--chart-rows'."
+  (let ((markers (vconcat markers)))
+    (list (cl-map 'vector #'eprof-marker-start markers)
+          (cl-map 'vector (lambda (marker)
+                            (eprof--marker-end-time profile marker))
+                  markers)
+          markers)))
+
 (defun eprof--marker-rows (profile markers)
   "Arrange MARKERS of PROFILE in rows where they do not overlap.
-Those inside others go below them.  Return a list of lists of markers."
+Those inside others go below them.  Return a list of `eprof--marker-row's."
   (let ((rows '()))                     ; (END . MARKERS), in order
     (dolist (marker (sort (copy-sequence markers)
                           (lambda (a b)
@@ -5403,7 +5415,37 @@ Those inside others go below them.  Return a list of lists of markers."
                 rows (append rows (list row))))
         (setcar row (eprof--marker-end-time profile marker))
         (push marker (cdr row))))
-    (mapcar (lambda (row) (reverse (cdr row))) rows)))
+    (mapcar (lambda (row) (eprof--marker-row profile (reverse (cdr row))))
+            rows)))
+
+(defun eprof--marker-row-part (row range)
+  "Return which markers of ROW are in the time RANGE, as (FIRST . END).
+These are indices, and END is that after the last.  Return nil if none
+is.  See `eprof--marker-row'."
+  (pcase-let* ((`(,starts ,ends ,_) row)
+               ;; Those at the very start are in it, even if instants,
+               ;; and those at its end are not.  Times are in µs.
+               (first (eprof--row-index ends (- (car range) 0.001)))
+               (end (eprof--row-index starts (- (cdr range) 0.001) first)))
+    (and (< first end) (cons first end))))
+
+(defun eprof--marker-rows-between (rows range)
+  "Return those of ROWS that have markers in the time RANGE."
+  (cl-remove-if-not (lambda (row) (eprof--marker-row-part row range)) rows))
+
+(defun eprof--cached-marker-rows (state key function)
+  "Return what FUNCTION returns, the rows of STATE's markers for a view.
+They have the markers of any time, so that showing another does not need
+to arrange them again.  KEY is a list that starts with the view, and has
+what else they depend on besides the profile.  Only the last ones of
+each view are kept."
+  (let ((cached (assq (car key) (eprof-state-marker-rows state))))
+    (unless cached
+      (setq cached (list (car key)))
+      (push cached (eprof-state-marker-rows state)))
+    (unless (and (cdr cached) (equal (cadr cached) key))
+      (setcdr cached (cons key (funcall function))))
+    (cddr cached)))
 
 (defun eprof--marker-face (marker alternate)
   "Return the face of the box of MARKER.
@@ -5418,35 +5460,60 @@ If ALTERNATE, it is a little darker, to tell it from the last one."
                                                    '(185 230 205)))
             :foreground "black"))))
 
-(defun eprof--marker-line (profile markers range columns)
-  "Draw MARKERS of PROFILE, which do not overlap, as a line of text.
+(defun eprof--marker-line (profile row range columns)
+  "Draw the markers of ROW, an `eprof--marker-row' of PROFILE, as text.
 The line is RANGE, split in COLUMNS slices of time.  Every marker takes up
-at least one, so short ones may hide others."
-  (let ((slice (/ (- (cdr range) (car range)) (float columns)))
-        ;; The box seen in each column: (MARKER FROM LABEL ALTERNATE).
-        ;; There can be many more markers than columns, so find those
-        ;; that others hide before making any text for them.
-        (boxes (make-vector columns nil))
-        (alternate nil))
-    (dolist (marker markers)
-      (let* ((start (- (max (eprof-marker-start marker) (car range))
-                       (car range)))
-             (end (- (min (eprof--marker-end-time profile marker) (cdr range))
-                     (car range)))
-             ;; Round both, so that one that starts as another ends does
-             ;; not cover its end.
-             (from (min (1- columns) (max 0 (round start slice))))
-             (to (min columns (max (1+ from) (round end slice))))
-             (label (and (>= (- to from) 3)
-                         (truncate-string-to-width
-                          (eprof--marker-short-label profile marker (- to from))
-                          (- to from) nil ?\s "…"))))
-        ;; Wide characters could make it longer.
-        (when (or (null label) (= (length label) (- to from)))
-          (let ((box (list marker from label alternate)))
-            (cl-loop for column from from below to
-                     do (aset boxes column box))))
-        (setq alternate (not alternate))))
+at least one, so short ones may hide others.  There can be many more
+markers than columns, so only look for those that are seen."
+  (pcase-let* ((`(,starts ,ends ,markers) row)
+               (`(,from . ,to) range)
+               (`(,first . ,end) (or (eprof--marker-row-part row range)
+                                     '(0 . 0)))
+               (slice (/ (- to from) (float columns)))
+               ;; The box seen in each column: (MARKER FROM LABEL ALTERNATE).
+               (boxes (make-vector columns nil))
+               (next first)
+               (last nil) (box nil) (left 0) (right 0))
+    ;; Round both, so that one that starts as another ends does not cover
+    ;; its end.
+    (cl-flet ((left (i)
+                (min (1- columns)
+                     (max 0 (round (- (max (aref starts i) from) from)
+                                   slice)))))
+      (dotimes (column columns)
+        ;; The last one that starts by this column hides those before.
+        (setq next (if (= column (1- columns))
+                       end
+                     (min end (eprof--row-index
+                               ;; A little after the middle, for rounding
+                               ;; errors.
+                               starts (+ from (* slice (+ column 0.500001)))
+                               next))))
+        (let ((i (1- next)))
+          (while (and (>= i first) (> (left i) column))
+            (setq i (1- i)))
+          (when (>= i first)
+            (unless (eql i last)
+              (setq last i
+                    left (left i)
+                    right (min columns
+                               (max (1+ left)
+                                    (round (- (min (aref ends i) to) from)
+                                           slice)))
+                    box (let* ((marker (aref markers i))
+                               (width (- right left))
+                               (label
+                                (and (>= width 3)
+                                     (truncate-string-to-width
+                                      (eprof--marker-short-label
+                                       profile marker width)
+                                      width nil ?\s "…"))))
+                          ;; Wide characters could make it longer.
+                          (when (or (null label) (= (length label) width))
+                            (list marker left label
+                                  (cl-oddp (- i first)))))))
+            (when (< column right)
+              (aset boxes column box))))))
     (cl-loop
      with column = 0
      while (< column columns)
@@ -5507,15 +5574,15 @@ This is for `eprof-flamegraph-draw-hook'."
                                 (and window
                                      (1- (eprof--window-columns window)))
                                 80)))
-           (markers (cl-remove-if
-                     (lambda (marker)
-                       (or (eprof--marker-gc-p marker)
-                           (>= (eprof-marker-start marker) (cdr range))
-                           (< (eprof--marker-end-time profile marker)
-                              (car range))))
-                     (eprof--markers
-                      state (eprof--timeline-thread state))))
-           (rows (eprof--marker-rows profile markers))
+           (thread (eprof--timeline-thread state))
+           (rows (eprof--marker-rows-between
+                  (eprof--cached-marker-rows
+                   state (list 'stack-chart thread (eprof-state-search state))
+                   (lambda ()
+                     (eprof--marker-rows
+                      profile (cl-remove-if #'eprof--marker-gc-p
+                                            (eprof--markers state thread t)))))
+                  range))
            (more (- (length rows) eprof--chart-marker-rows)))
       (when rows
         (setq eprof--chart-marker-overlay
@@ -5871,40 +5938,85 @@ nil, and COLUMNS is the width of the window."
         (list (car aligned) (cdr aligned))
       (list nil (if window (eprof--window-columns window) 80)))))
 
+(defun eprof--marker-chart-groups (state)
+  "Return the rows of STATE's marker chart, for each name.
+The result is a list of (NAME . ROWS), with GCs first."
+  (eprof--cached-marker-rows
+   state (list 'marker-chart (eprof-state-thread state)
+               (eprof-state-search state) eprof-downcase-names)
+   (lambda ()
+     (let ((profile (eprof-state-profile state))
+           (names '())
+           (groups (make-hash-table :test 'equal)))
+       (dolist (marker (eprof--markers state nil t))
+         (let ((key (list (eprof--marker-gc-p marker)
+                          (eprof--marker-label profile marker))))
+           (unless (gethash key groups) (push key names))
+           (push marker (gethash key groups))))
+       (mapcar (lambda (key)
+                 (cons (nth 1 key)
+                       (eprof--marker-rows
+                        profile (nreverse (gethash key groups)))))
+               (cl-stable-sort (nreverse names)
+                               (lambda (a b)
+                                 (and (car a) (not (car b))))))))))
+
+(defun eprof--marker-groups-between (groups range)
+  "Return those of GROUPS with markers in the time RANGE, and their rows there.
+GCs are first, and then those that start first there.  See
+`eprof--marker-chart-groups'."
+  (mapcar
+   #'cdr
+   (cl-stable-sort
+    (cl-loop for (name . rows) in groups
+             for shown = (eprof--marker-rows-between rows range)
+             when shown
+             collect (cl-list*
+                      (if (eprof--marker-gc-p (aref (nth 2 (car shown)) 0))
+                          -1.0e+INF
+                        (cl-loop
+                         for row in shown
+                         minimize (aref (car row)
+                                        (car (eprof--marker-row-part
+                                              row range)))))
+                      name shown))
+    #'< :key #'car)))
+
+(defun eprof--marker-group-help (name rows range)
+  "Describe the markers called NAME in ROWS that are in the time RANGE."
+  (let ((count 0) (total 0))
+    (pcase-dolist ((and row `(,starts ,ends ,_)) rows)
+      (pcase-let ((`(,first . ,end) (eprof--marker-row-part row range)))
+        (cl-incf count (- end first))
+        (cl-loop for i from first below end
+                 do (cl-incf total (- (aref ends i) (aref starts i))))))
+    (format "%s: %d, %s in all" name count (eprof--format-time total))))
+
 (defun eprof--marker-chart-refresh ()
   "Redraw the marker chart.
 Line it up with the timeline, if that is above."
   (let* ((inhibit-read-only t)
          (state (eprof--state))
          (profile (eprof-state-profile state))
-         (markers (eprof--markers state))
+         (range (eprof--chart-range state))
+         (groups (eprof--marker-groups-between
+                  (eprof--marker-chart-groups state) range))
          (old (get-text-property (point) 'eprof-marker))
          (line (line-number-at-pos))
-         (column (current-column))
-         (names '())
-         (groups (make-hash-table :test 'equal)))
-    (dolist (marker markers)
-      (let ((key (list (eprof--marker-gc-p marker)
-                       (eprof--marker-label profile marker))))
-        (unless (gethash key groups) (push key names))
-        (push marker (gethash key groups))))
-    ;; GCs first.
-    (setq names (cl-stable-sort (nreverse names)
-                                (lambda (a b) (and (car a) (not (car b))))))
+         (column (current-column)))
     (erase-buffer)
     (eprof--setup-lines)
     (setq eprof--marker-label-width nil)
-    (if (null markers)
+    (if (null groups)
         (eprof--insert-no-markers state)
       (let* ((layout (eprof--marker-chart-layout state))
              (aligned (nth 0 layout))
              (window (get-buffer-window nil t))
              (width (or aligned
-                        (min 30 (1+ (cl-loop for (_ name) in names
+                        (min 30 (1+ (cl-loop for (name) in groups
                                              maximize (string-width name))))))
              (columns (if aligned (nth 1 layout)
-                        (max 10 (- (nth 1 layout) width 1))))
-             (range (eprof--chart-range state)))
+                        (max 10 (- (nth 1 layout) width 1)))))
         ;; The graphs and the timeline have no left fringe.
         (when aligned (set-window-fringes window 0 nil))
         (setq eprof--marker-layout layout
@@ -5914,28 +6026,22 @@ Line it up with the timeline, if that is above."
                                                               columns))
                             'face 'shadow)
                 "\n")
-        (dolist (key names)
-          (let* ((name (nth 1 key))
-                 (group (nreverse (gethash key groups)))
-                 (total (cl-loop for marker in group
-                                 sum (- (eprof--marker-end-time profile marker)
-                                        (eprof-marker-start marker)))))
-            (cl-loop
-             for row in (eprof--marker-rows profile group)
-             for first = t then nil
-             do (insert (propertize
-                         (truncate-string-to-width
-                          (if first
-                              (concat (truncate-string-to-width
-                                       name (1- width) nil nil "…")
-                                      " ")
-                            "")
-                          width nil ?\s)
-                         'help-echo (format "%s: %d, %s in all" name
-                                            (length group)
-                                            (eprof--format-time total)))
-                        (eprof--marker-line profile row range columns)
-                        "\n"))))))
+        (pcase-dolist (`(,name . ,rows) groups)
+          (cl-loop
+           with help = (eprof--marker-group-help name rows range)
+           for row in rows
+           for first = t then nil
+           do (insert (propertize
+                       (truncate-string-to-width
+                        (if first
+                            (concat (truncate-string-to-width
+                                     name (1- width) nil nil "…")
+                                    " ")
+                          "")
+                        width nil ?\s)
+                       'help-echo help)
+                      (eprof--marker-line profile row range columns)
+                      "\n")))))
     (eprof--marker-goto old line column)))
 
 (defconst eprof--marker-table-columns "%10s %10s  "

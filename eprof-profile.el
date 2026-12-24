@@ -419,13 +419,14 @@ or nil: see `eprof--range'.  BACKEND is the
 the profile's source: see `eprof--backend'.  SELECTION is the key of the
 selected call node, which the call tree and flame graph share, and
 SELECTION-HISTORY what it was before each transform: see
-`eprof--select'."
+`eprof--select'.  MARKER-ROWS caches how markers are arranged: see
+`eprof--cached-marker-rows'."
   profile backend (name "profile") (tree nil)
   (thread nil) (transforms nil) (filter nil) (search nil)
   (hide nil) (inverted nil) (selected nil)
   (selection nil) (selection-history nil)
   (ranges nil) (preview nil)
-  (samples :none) (chart :none))
+  (samples :none) (chart :none) (marker-rows nil))
 
 (defvar-local eprof--state nil
   "The `eprof-state' of the profile shown in the current buffer.
@@ -1217,9 +1218,10 @@ and their function is `:gc'."
                                       (column functions depth)))))))
 
 (defun eprof--row-index (ends time &optional from)
-  "Return the index of the first call that ends after TIME.
-ENDS is when those of a row end.  Return its length if there is none.
-FROM is an index that is not after it, and may be near."
+  "Return the index of the first of ENDS that is after TIME.
+ENDS is a vector of times in order, such as when the calls of a row end.
+Return its length if there is none.  FROM is an index that is not after
+it, and may be near."
   (let* ((n (length ends))
          (low (or from 0))
          (high low)

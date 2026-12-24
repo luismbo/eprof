@@ -2506,7 +2506,7 @@ They are back when they fit, and marks go to the nearest caller drawn."
   "Markers inside others go in rows below them."
   (let* ((profile (eprof-tests--marked-profile))
          (state (eprof--make-state profile nil)))
-    (should (equal (mapcar (lambda (row) (mapcar #'cl-third row))
+    (should (equal (mapcar (lambda (row) (mapcar #'cl-third (nth 2 row)))
                            (eprof--marker-rows
                             profile (eprof--markers state 0)))
                    '(("phase") ("FOO" "GC") ("FOO"))))
@@ -2521,7 +2521,9 @@ They are back when they fit, and marks go to the nearest caller drawn."
     (should (equal (mapcar #'cl-third (eprof--markers state))
                    '("phase" "FOO")))
     (let ((line (eprof--marker-line
-                 profile (eprof--markers state) '(0 . 100000) 50)))
+                 profile (car (eprof--marker-rows
+                               profile (eprof--markers state)))
+                 '(0 . 100000) 50)))
       (should (= (length line) 50))
       (should (equal (cl-third (get-text-property 20 'eprof-marker line))
                      "phase")))))
@@ -2540,8 +2542,9 @@ They are back when they fit, and marks go to the nearest caller drawn."
                (lambda (_profile marker)
                  (push marker described)
                  (eprof-marker-name marker))))
-      (let ((line (eprof--marker-line profile (cons long short)
-                                      '(0 . 100000) 10)))
+      (let ((line (eprof--marker-line
+                   profile (eprof--marker-row profile (cons long short))
+                   '(0 . 100000) 10)))
         (should (equal (substring-no-properties line) "long      "))
         (should (eq (get-text-property 5 'eprof-marker line) long))
         ;; The last one drawn is the one seen.
@@ -2549,6 +2552,90 @@ They are back when they fit, and marks go to the nearest caller drawn."
                     (car (last short))))
         (should-not (get-text-property 7 'eprof-marker line))
         (should (= (length described) 2))))))
+
+(ert-deftest eprof-marker-line-search ()
+  "The marker seen in each column is the last one drawn there."
+  (cl-letf* ((random-state (cl-make-random-state 42))
+             ((symbol-function 'any) (lambda (n) (cl-random n random-state)))
+             (profile (eprof-tests--marked-profile)))
+    (dotimes (_ 60)
+      (let* ((time 0)
+             (markers (cl-loop
+                       for i below 200
+                       for start = (+ time (if (= 0 (any 3)) (any 30) 0))
+                       ;; Some are instants.
+                       do (setq time (+ start (any 8)))
+                       collect (list :user 0 (format "%d" i) start time nil)))
+             (from (any 300))
+             (range (cons from (+ from 1 (any time))))
+             (columns (1+ (any 100)))
+             (slice (/ (- (cdr range) from) (float columns)))
+             (seen (make-vector columns nil)))
+        (dolist (marker markers)
+          (pcase-let ((`(,_ ,_ ,_ ,start ,end ,_) marker))
+            (when (and (< start (cdr range)) (>= end from))
+              (let ((left (min (1- columns)
+                               (round (- (max start from) from) slice))))
+                (cl-loop
+                 for column from left
+                 below (min columns
+                            (max (1+ left)
+                                 (round (- (min end (cdr range)) from) slice)))
+                 do (aset seen column marker))))))
+        (let ((line (eprof--marker-line
+                     profile (eprof--marker-row profile markers)
+                     range columns)))
+          (should (= (length line) columns))
+          (should (equal (cl-loop for i below columns
+                                  collect (get-text-property
+                                           i 'eprof-marker line))
+                         (append seen nil))))))))
+
+(ert-deftest eprof-marker-groups-order ()
+  "The marker chart has GCs first, and then what starts first in view."
+  (let* ((state (eprof--make-state
+                 (eprof-tests--marked-profile
+                  :markers '((:user 0 "a" 10000 11000 nil)
+                             (:user 0 "b" 20000 21000 nil)
+                             (:user 0 "a" 30000 31000 nil)
+                             (:gc 0 "GC" 32000 33000 nil)
+                             (:user 0 "c" 40000 41000 nil)))
+                 nil))
+         (groups (eprof--marker-chart-groups state)))
+    (cl-flet ((names (from to)
+                (mapcar #'car (eprof--marker-groups-between
+                               groups (cons from to)))))
+      (should (equal (names 0 50000) '("GC" "a" "b" "c")))
+      (should (equal (names 15000 50000) '("GC" "b" "a" "c")))
+      (should (equal (names 15000 25000) '("b")))
+      (should-not (names 45000 50000)))))
+
+(ert-deftest eprof-marker-rows-kept ()
+  "Markers are arranged once for every time range, and again for others."
+  (let ((state (eprof--make-state (eprof-tests--marked-profile) nil))
+        (eprof-show-timeline nil)
+        (arranged 0)
+        (rows (symbol-function 'eprof--marker-rows)))
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'eprof--marker-rows)
+                     (lambda (&rest args)
+                       (cl-incf arranged)
+                       (apply rows args))))
+            (dolist (view '(stack-chart marker-chart))
+              (with-current-buffer (eprof--show view state)
+                (setq arranged 0)
+                (eprof--set-ranges '((0 . 13000)))
+                (eprof--set-ranges nil)
+                (should (= arranged 0))
+                (setf (eprof-state-search state) "phase")
+                (eprof--refresh)
+                (should (= arranged 1))
+                (setf (eprof-state-search state) nil)
+                (eprof--set-thread 1)
+                (should (> arranged 1))
+                (eprof--set-thread nil))))
+        (eprof-tests--kill-buffers)))))
 
 (ert-deftest eprof-chart-drawn-once ()
   "Showing the stack chart under the timeline draws it only once."
